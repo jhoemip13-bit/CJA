@@ -22,7 +22,7 @@ async function startCJA({ env = {}, demo = true, entry = 'server' } = {}) {
  const args = entry === 'vercel'
   ? ['-e', `require('node:http').createServer(require(${JSON.stringify(path.join(ROOT, 'api', 'index.js'))})).listen(${port}, '127.0.0.1', () => console.log('funcionando'))`]
   : [path.join(ROOT, 'server.js'), ...(demo ? ['--demo'] : [])];
- const clean = { ...process.env }; for (const k of ['VERCEL', 'DATABASE_URL', 'POSTGRES_URL', 'BLOB_READ_WRITE_TOKEN', 'BLOB_STORE_ID', 'DIRECTOR_PASSWORD', 'DEMO_PASSWORD', 'CJA_DEMO', 'CRON_SECRET', 'WHATSAPP_TOKEN', 'WHATSAPP_PHONE_NUMBER_ID', 'WHATSAPP_TEMPLATE_AVISO', 'WHATSAPP_TEMPLATE_RESUMEN', 'WHATSAPP_TEMPLATE_LANG', 'WHATSAPP_API_URL', 'WHATSAPP_API_VERSION', 'RESEND_API_KEY', 'EMAIL_FROM', 'RESEND_API_URL']) delete clean[k];
+ const clean = { ...process.env }; for (const k of ['VERCEL', 'DATABASE_URL', 'POSTGRES_URL', 'BLOB_READ_WRITE_TOKEN', 'BLOB_STORE_ID', 'DIRECTOR_PASSWORD', 'DEMO_PASSWORD', 'CJA_DEMO', 'CRON_SECRET', 'WHATSAPP_TOKEN', 'WHATSAPP_PHONE_NUMBER_ID', 'WHATSAPP_TEMPLATE_AVISO', 'WHATSAPP_TEMPLATE_RESUMEN', 'WHATSAPP_TEMPLATE_LANG', 'WHATSAPP_API_URL', 'WHATSAPP_API_VERSION', 'RESEND_API_KEY', 'EMAIL_FROM', 'RESEND_API_URL', 'OPENROUTER_API_KEY', 'OPENROUTER_MODEL', 'OPENROUTER_API_URL', 'APP_URL']) delete clean[k];
  const proc = spawn(process.execPath, args, { env: { ...clean, PORT: String(port), HOST: '127.0.0.1', DATA_DIR: dir, ...env }, stdio: ['ignore', 'pipe', 'pipe'] });
  let log = '';
  proc.stderr.on('data', d => { log += d; });

@@ -162,6 +162,21 @@ Sin plantilla, WhatsApp manda mensaje de texto libre, que solo llega dentro de l
 
 Para pruebas se pueden apuntar `WHATSAPP_API_URL` y `RESEND_API_URL` a un servidor simulado; en producción no se definen.
 
+## Redactar avisos con IA (OpenRouter)
+
+En **Registrar gestión**, el botón **Redactar con IA** convierte la nota interna del juzgado en un borrador de aviso en palabras sencillas, usando OpenRouter. El borrador queda en el campo «Aviso en palabras sencillas» para **revisión y edición humana obligatorias**: nunca se publica ni se envía solo, y solo se guarda al pulsar «Guardar gestión».
+
+A OpenRouter se manda únicamente lo necesario para redactar: el primer nombre del cliente, la materia, el tipo de gestión y la nota escrita por el equipo. No se mandan teléfono, correo, documentos, contraparte ni el nombre completo. Aun así, la nota sale del despacho hacia el proveedor de IA: no escribas en la nota datos que no deban salir (por ejemplo, datos de salud o cuentas).
+
+| Variable | Para qué |
+|---|---|
+| `OPENROUTER_API_KEY` | Llave de OpenRouter. Sin esta variable, el botón responde que falta configurarla (503) y el aviso se escribe a mano como siempre. |
+| `OPENROUTER_MODEL` | Opcional: modelo de OpenRouter (por defecto `openrouter/free`, el router de modelos gratuitos: no requiere tarjeta ni saldo). |
+
+Sin saldo en OpenRouter solo funcionan los modelos gratuitos (`openrouter/free` o variantes `:free`); si defines un modelo de pago sin créditos, OpenRouter rechazará la solicitud. Los modelos gratuitos tienen límites de uso (al momento de escribir esto, 20 solicitudes por minuto y 50 por día sin haber comprado créditos), pueden tardar más y el router elige el modelo disponible al azar, así que la calidad puede variar entre borradores. Si se alcanza el límite, el botón mostrará el error y el aviso se puede escribir a mano.
+
+Para pruebas se puede apuntar `OPENROUTER_API_URL` a un servidor simulado; en producción no se define.
+
 ## Valores por confirmar
 
 Los plazos de caducidad (civil 180 días, mercantil 120 días), los umbrales de prioridad y los días inhábiles son valores de partida y se cambian en **Ajustes**. Confírmalos con el código aplicable y el calendario oficial del Poder Judicial de Jalisco.

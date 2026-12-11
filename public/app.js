@@ -313,7 +313,8 @@ async function openG(cid) {
  <label for="gEK">Tipo de fecha</label><select id="gEK">${opts(Object.entries(S.KIND).filter(([k]) => k !== 'caducidad').map(([k, v]) => [k, v[0]]), 'nota')}</select>
  <label for="gET">Descripción en el calendario</label><input id="gET" type="text"></div>
  <label class="chk"><input type="checkbox" id="gM" checked> Publicar aviso para el cliente</label>
- <label for="gMT">Aviso en palabras sencillas</label><textarea id="gMT" rows="5"></textarea>
+ <div class="row sp"><label for="gMT">Aviso en palabras sencillas</label><button class="btn sm" type="button" data-act="gIA" id="gIA">Redactar con IA</button></div><textarea id="gMT" rows="5"></textarea>
+ <p class="muted sm" style="margin-top:4px">La IA solo prepara un borrador desde tu nota; revísalo y edítalo antes de guardar. Nunca se publica ni se envía solo.</p>
  <label for="gMC">Comentario adicional del abogado (opcional)</label><textarea id="gMC" rows="2" placeholder="Ej.: Le llamaremos el lunes para preparar la audiencia."></textarea>
  ${ME.role === 'pasante' ? '<p class="muted sm">Tu aviso quedará pendiente hasta que lo apruebe un abogado o el director.</p>' : ''}</div></div>
  <p class="err" id="gE"></p><div class="row end"><button class="btn" data-act="close">Cancelar</button><button class="btn pri" data-act="gSave">Guardar gestión</button></div>`, true);
@@ -474,6 +475,16 @@ const ACT = {
  cuentaSave: async () => { if (await changePass(val('ca'), $('#cn').value, $('#cr').value, $('#cE'))) { close(); toast('Contraseña actualizada.'); } },
  gNew: el => openG(+el.dataset.id),
  gSave: () => saveG(),
+ gIA: async el => {
+  if (!val('gX')) throw new Error('Escribe primero la nota o el texto del acuerdo.');
+  const btn = el, antes = btn.textContent;
+  btn.disabled = true; btn.textContent = 'Redactando…'; $('#gE').textContent = '';
+  try {
+   const r = await api(`/api/cases/${+val('gC')}/redactar-aviso`, { method: 'POST', body: { nota: val('gX'), tipo: val('gT') } });
+   $('#gMT').value = r.texto; gTouched.add('gMT'); $('#gM').checked = true;
+   toast('Borrador listo. Revísalo y edítalo antes de guardar.');
+  } finally { btn.disabled = false; btn.textContent = antes; }
+ },
  goCli: el => { location.hash = 'cliente-' + el.dataset.id; },
  evHecho: async el => { await api(`/api/events/${el.dataset.id}/hecho`, { method: 'POST', body: { hecho: true } }); toast('Marcado como hecho.'); go(); },
  evNew: async el => {
