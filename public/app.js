@@ -187,7 +187,7 @@ function caseBlock(c, cl) {
  const prox = c.events.filter(e => e.fecha >= T && !e.hecho);
  const faltan = [!c.exp_numero && 'número y año de expediente', (!c.juzgado || c.juzgado === 'Por turnar') && 'juzgado', !c.contraparte && c.rol_cliente !== 'promovente' && 'contraparte', !c.abogado_id && 'abogado responsable', !c.fecha_inicio && 'fecha de inicio'].filter(Boolean);
  return `<div class="card" style="margin-top:18px"><div class="row sp"><div><h2 style="margin-bottom:4px">Exp. ${esc(c.exp)} · ${c.materia}</h2><div class="muted sm">${esc(c.via)} · ${esc(c.juzgado)}</div><div class="muted sm">Cliente: ${esc(S.ROLC[c.rol_cliente] || c.rol_cliente)} · Contraparte: ${esc(c.contraparte || 'Sin registrar')} · Inicio: ${c.fecha_inicio ? S.fN(c.fecha_inicio) : 'Sin fecha'}</div><div class="muted sm">Abogado: ${esc(c.abogado || 'Sin asignar')} · Pasante: ${esc(c.pasante || 'Sin asignar')}</div></div>
- <div class="row">${pill(c.lv)}${can(...DIRABO) ? `<button class="btn sm" data-act="caseEdit" data-id="${c.id}">Editar expediente</button>` : ''}<button class="btn sm" data-act="evNew" data-id="${c.id}">Agendar fecha</button></div></div>
+ <div class="row">${pill(c.lv)}<button class="btn sm" data-act="resIA" data-id="${c.id}">Resumir con IA</button>${can(...DIRABO) ? `<button class="btn sm" data-act="caseEdit" data-id="${c.id}">Editar expediente</button>` : ''}<button class="btn sm" data-act="evNew" data-id="${c.id}">Agendar fecha</button></div></div>
  ${faltan.length ? `<div class="warn">Faltan datos mínimos del expediente: ${faltan.join(', ')}.</div>` : ''}
  ${tl(c.materia, c.etapa, false, false, c.stages)}
  <p class="muted sm" style="margin:4px 0 0">Etapa ${c.etapa + 1} de ${E.length}: ${esc(E[c.etapa][0])}. Último movimiento: ${S.fN(c.ult_mov)} (${c.sm} días). ${cadTxt(c)}</p>
@@ -342,7 +342,10 @@ async function saveG() {
  if (chk('gA')) { if (!val('gEF')) throw new Error('Escribe la fecha que se va a agendar.'); fd.append('ev_agendar', '1'); fd.append('ev_fecha', val('gEF')); fd.append('ev_hora', val('gEH')); fd.append('ev_kind', val('gEK')); fd.append('ev_texto', val('gET') || 'Seguimiento'); }
  if (chk('gM') && val('gMT')) { fd.append('aviso_texto', val('gMT')); fd.append('aviso_comentario', val('gMC')); }
  const r = await api(`/api/cases/${cid}/gestiones`, { method: 'POST', form: fd }), c = CASES.find(x => x.id === cid);
- const msg = `Gestión guardada${r.agendado ? ` y agendada para el ${S.fM(r.agendado)}` : ''}.`;
+ const ia = r.ia_estatus;
+ const iaMsg = ia?.aplicado ? ` La IA actualizó el estatus a ${ia.nombre}.`
+  : ia?.propuesta && ia.propuesta.etapa > (c?.etapa ?? -1) ? ` La IA sugiere la etapa ${ia.propuesta.nombre}; revísalo en Editar expediente.` : '';
+ const msg = `Gestión guardada${r.agendado ? ` y agendada para el ${S.fM(r.agendado)}` : ''}.${iaMsg}`;
  if (r.aviso === 'publicado') {
   const a = { texto: val('gMT'), comentario: val('gMC') }, wa = waLink(c?.client_phone, avisoFull(a));
   modal(`${head('Gestión guardada')}<p>${msg} El aviso ya aparece en el portal de ${esc(c.client)}.</p><div class="bub">${esc(avisoFull(a))}</div>
@@ -484,6 +487,27 @@ const ACT = {
    $('#gMT').value = r.texto; gTouched.add('gMT'); $('#gM').checked = true;
    toast('Borrador listo. Revísalo y edítalo antes de guardar.');
   } finally { btn.disabled = false; btn.textContent = antes; }
+ },
+ resIA: async el => {
+  modal(`${head('Resumen del expediente con IA')}<p class="muted">Generando resumen a partir de lo registrado…</p>`);
+  try {
+   const r = await api(`/api/cases/${el.dataset.id}/resumen-ia`, { method: 'POST' });
+   const lista = (t, xs) => xs?.length ? `<h3>${t}</h3><ul>${xs.map(x => `<li>${esc(x)}</li>`).join('')}</ul>` : '';
+   const fechas = r.fechas_clave?.length ? `<h3>Fechas clave</h3><ul>${r.fechas_clave.map(f => `<li><b>${esc(f.fecha)}</b> · ${esc(f.descripcion)}</li>`).join('')}</ul>` : '';
+   const textoPlano = [`Resumen: ${r.resumen}`, r.estatus && `Estatus: ${r.estatus}`,
+    r.riesgos?.length && 'Riesgos:\n' + r.riesgos.map(x => '- ' + x).join('\n'),
+    r.proximos_pasos?.length && 'Próximos pasos:\n' + r.proximos_pasos.map(x => '- ' + x).join('\n'),
+    r.fechas_clave?.length && 'Fechas clave:\n' + r.fechas_clave.map(f => `- ${f.fecha}: ${f.descripcion}`).join('\n')].filter(Boolean).join('\n\n');
+   modal(`${head('Resumen del expediente con IA')}
+   <p class="muted sm" style="margin-top:0">Resumen interno generado por IA a partir de lo registrado en CJA. No se publica ni se manda al cliente; verifica contra el expediente.</p>
+   <h3>Resumen</h3><p>${esc(r.resumen)}</p>
+   ${r.estatus ? `<h3>Estatus</h3><p>${esc(r.estatus)}</p>` : ''}
+   ${lista('Riesgos', r.riesgos)}${lista('Próximos pasos', r.proximos_pasos)}${fechas}
+   <div class="row end"><button class="btn" data-act="close">Cerrar</button><button class="btn pri" data-act="copyResIA">Copiar resumen</button></div>`, true);
+   ACT.copyResIA = async () => { await navigator.clipboard.writeText(textoPlano); toast('Resumen copiado.'); };
+  } catch (e) {
+   modal(`${head('Resumen del expediente con IA')}<p class="err">${esc(e.message)}</p><div class="row end"><button class="btn pri" data-act="close">Cerrar</button></div>`);
+  }
  },
  goCli: el => { location.hash = 'cliente-' + el.dataset.id; },
  evHecho: async el => { await api(`/api/events/${el.dataset.id}/hecho`, { method: 'POST', body: { hecho: true } }); toast('Marcado como hecho.'); go(); },
