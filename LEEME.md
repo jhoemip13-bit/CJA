@@ -74,7 +74,8 @@ Las pruebas corren dos veces, con la base local y con el mismo conector de Postg
 - el pasante solo ve los expedientes que tiene asignados, y sus avisos esperan aprobación;
 - los archivos de más de 4 MB y las fotos ilegibles se rechazan;
 - el expediente no se guarda sin sus datos mínimos, y un alta rechazada no deja datos a medias;
-- la cronología reúne las fechas con año, mes y día en números.
+- la cronología reúne las fechas con año, mes y día en números;
+- el cron del resumen exige su secreto, encola una sola vez por destinatario y día, y un aviso publicado encola solo los canales con consentimiento (el de un pasante, hasta aprobarse); sin proveedor queda registrado sin romperse, y con proveedores simulados se envía y se guarda el id del proveedor.
 
 También simulan el arranque en Vercel: sin base de datos o sin la contraseña inicial, la app explica qué falta; el director debe cambiar su contraseña al entrar; la cookie de sesión es segura (solo HTTPS).
 
@@ -138,9 +139,28 @@ No dejes la carpeta `data` dentro de OneDrive u otra carpeta sincronizada: la si
 - Bitácora de accesos, cambios y documentos consultados.
 - En tu computadora el servidor solo escucha en `127.0.0.1`.
 
-## Siguiente paso
+## Notificaciones automáticas y resumen de las 9 a. m.
 
-WhatsApp Business API (Meta) para el envío automático del resumen de las 9 a. m. y de los avisos. Mientras tanto, CJA abre WhatsApp con el mensaje ya escrito. En Vercel, el resumen diario se programaría con Vercel Cron.
+Al publicarse un aviso (del director o un abogado, o al aprobar el de un pasante) CJA encola el envío por WhatsApp y/o correo, solo si el cliente tiene ese contacto y aceptó ese canal (se marca en el alta y en **Datos del cliente**). Cada envío queda en la cola de notificaciones con su estado, intentos, último error e id del proveedor; se ve en **Avisos a clientes → Envíos automáticos recientes**, con el destinatario enmascarado. Si falta el proveedor, la notificación queda como «Sin proveedor configurado» y se reintenta sola cuando se configure; el aviso siempre se publica en el portal. El enlace manual de WhatsApp sigue disponible.
+
+El resumen interno se programa con Vercel Cron (`vercel.json`): lunes a viernes a las 15:00 UTC, que son las 9:00 a. m. en Guadalajara. Llama a `/api/cron/resumen`, que arma la agenda del día en el servidor (hoy, próximos términos y audiencias de 5 días hábiles y expedientes urgentes), encola un resumen por destinatario y procesa la cola pendiente. Los destinatarios se escriben en **Ajustes → Resumen de las 9 a. m. para**, separados por coma. **WhatsApp Business API no envía a grupos**: escribe el número individual de cada persona del equipo.
+
+### Variables de entorno nuevas (Vercel → Settings → Environment Variables)
+
+| Variable | Para qué |
+|---|---|
+| `CRON_SECRET` | Secreto que Vercel Cron manda como `Authorization: Bearer …`. Sin esta variable el endpoint se niega (503); con un secreto incorrecto, 401. Genera uno largo y aleatorio. |
+| `WHATSAPP_TOKEN` | Token de acceso de WhatsApp Cloud API (Meta). |
+| `WHATSAPP_PHONE_NUMBER_ID` | Id del número emisor en WhatsApp Cloud API. |
+| `WHATSAPP_TEMPLATE_AVISO` | Opcional: plantilla aprobada para avisos a clientes, con un solo parámetro de cuerpo (el texto del aviso). |
+| `WHATSAPP_TEMPLATE_RESUMEN` | Opcional: plantilla aprobada para el resumen interno, con un solo parámetro de cuerpo. |
+| `WHATSAPP_TEMPLATE_LANG` | Opcional: idioma de la plantilla (por defecto `es_MX`). |
+| `RESEND_API_KEY` | Llave de Resend para el correo. |
+| `EMAIL_FROM` | Remitente del correo, por ejemplo `CJA <avisos@tudominio.mx>` (dominio verificado en Resend). |
+
+Sin plantilla, WhatsApp manda mensaje de texto libre, que solo llega dentro de la **ventana de 24 horas** desde el último mensaje del cliente al número del despacho; fuera de esa ventana Meta exige una plantilla aprobada. Por eso, para avisos y resumen conviene crear plantillas en Meta y poner sus nombres en las variables de arriba. En la plantilla, el texto va en un solo parámetro y sin saltos de línea (CJA los convierte en espacios).
+
+Para pruebas se pueden apuntar `WHATSAPP_API_URL` y `RESEND_API_URL` a un servidor simulado; en producción no se definen.
 
 ## Valores por confirmar
 

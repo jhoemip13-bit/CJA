@@ -139,11 +139,31 @@ CREATE INDEX ix_sessions_user ON sessions(user_id);
    Para cambiar la estructura, agrega una función al final; nunca modifiques las anteriores. */
 const MIGRATIONS = [
  /* 1: estructura completa (usuario y contraseña, datos mínimos del expediente, fechas por etapa) */
- db => db.exec(SCHEMA)
+ db => db.exec(SCHEMA),
+ /* 2: consentimiento por canal y cola de notificaciones (WhatsApp/correo) con reintentos */
+ db => db.exec(`
+ALTER TABLE clients ADD COLUMN whatsapp_ok INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE clients ADD COLUMN email_ok INTEGER NOT NULL DEFAULT 0;
+UPDATE clients SET whatsapp_ok=privacy_ok, email_ok=privacy_ok;
+CREATE TABLE notifications(
+ id SERIAL PRIMARY KEY, dedupe_key TEXT NOT NULL UNIQUE,
+ tipo TEXT NOT NULL DEFAULT 'aviso' CHECK(tipo IN ('aviso','resumen')),
+ canal TEXT NOT NULL CHECK(canal IN ('whatsapp','correo')),
+ destinatario TEXT NOT NULL,
+ client_id INTEGER REFERENCES clients(id), case_id INTEGER REFERENCES cases(id), aviso_id INTEGER REFERENCES avisos(id),
+ texto TEXT NOT NULL,
+ estado TEXT NOT NULL DEFAULT 'pendiente' CHECK(estado IN ('pendiente','enviando','enviada','error','sin_proveedor')),
+ intentos INTEGER NOT NULL DEFAULT 0, ultimo_error TEXT NOT NULL DEFAULT '', proveedor_id TEXT NOT NULL DEFAULT '',
+ programada_para TEXT NOT NULL DEFAULT ${NOW}, enviada_at TEXT,
+ created_at TEXT NOT NULL DEFAULT ${NOW}, updated_at TEXT NOT NULL DEFAULT ${NOW});
+CREATE INDEX ix_notif_estado ON notifications(estado, id);
+CREATE INDEX ix_notif_aviso ON notifications(aviso_id);
+CREATE INDEX ix_notif_created ON notifications(id DESC);
+`)
 ];
 
 /* Valores de partida: confirmar con el código aplicable antes de usar con asuntos reales. */
-const DEFAULTS = { cad_civil: '180', cad_mercantil: '120', cad_familiar: '0', media: '30', alta: '60', urg: '30', min_lado: '800', inhabiles: '2026-12-25\n2027-01-01', whatsapp: '' };
+const DEFAULTS = { cad_civil: '180', cad_mercantil: '120', cad_familiar: '0', media: '30', alta: '60', urg: '30', min_lado: '800', inhabiles: '2026-12-25\n2027-01-01', whatsapp: '', resumen_para: '' };
 
 const tempPass = () => crypto.randomBytes(9).toString('base64url');
 
@@ -210,7 +230,7 @@ async function seedDemo(db, dataDir, hash, shared) {
  const mh = await user('mherrera', 'Lic. Miguel Herrera', 'abogado');
  const sn = await user('snavarro', 'Sofía Navarro', 'pasante');
  const dp = await user('dparedes', 'Diego Paredes', 'pasante');
- const cl = (name, phone, email) => db.ins('INSERT INTO clients(name,phone,email,privacy_ok) VALUES(?,?,?,1)', name, phone, email);
+ const cl = (name, phone, email) => db.ins('INSERT INTO clients(name,phone,email,privacy_ok,whatsapp_ok,email_ok) VALUES(?,?,?,1,1,1)', name, phone, email);
  const cs = async (client_id, exp, materia, via, juzgado, contraparte, abogado_id, pasante_id, etapa, ult, rol = 'actor') => {
   const [n, y] = exp.split('/').map(Number), inicio = S.addD(ult, -40 * (etapa + 1));
   const id = await db.ins('INSERT INTO cases(client_id,exp,exp_numero,exp_anio,materia,via,juzgado,contraparte,rol_cliente,fecha_inicio,abogado_id,pasante_id,etapa,ult_mov) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)', client_id, exp, n, y, materia, via, juzgado, contraparte, rol, inicio, abogado_id, pasante_id, etapa, ult);
