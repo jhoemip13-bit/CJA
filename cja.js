@@ -148,7 +148,7 @@ const sinProveedorMsg = canal => canal === 'whatsapp'
  : 'Falta configurar el correo: define RESEND_API_KEY y EMAIL_FROM en Vercel.';
 function errorSeguro(e) {
  let m = String(e?.message || e || 'Error desconocido');
- for (const k of ['WHATSAPP_TOKEN', 'RESEND_API_KEY', 'CRON_SECRET']) if (process.env[k]) m = m.split(process.env[k]).join('[oculto]');
+ for (const k of ['WHATSAPP_TOKEN', 'RESEND_API_KEY', 'CRON_SECRET', 'OPENROUTER_API_KEY']) if (process.env[k]) m = m.split(process.env[k]).join('[oculto]');
  return m.slice(0, 500);
 }
 async function enviarWhatsApp(n) {
@@ -524,6 +524,44 @@ route('POST', '/api/cases/:id/gestiones', STAFF, async c => {
  });
  if (out.aviso === 'publicado' && out.aviso_id) await publicarAviso(out.aviso_id);
  return out;
+});
+
+/* Redacción con IA (OpenRouter): convierte la nota interna en un borrador de aviso sencillo.
+   Solo devuelve texto para revisión humana; nunca publica ni envía. A OpenRouter va lo mínimo:
+   primer nombre, materia, tipo de gestión y la nota. Nada de contacto, documentos ni contraparte. */
+route('POST', '/api/cases/:id/redactar-aviso', STAFF, async c => {
+ const x = await caseFor(c.u, +c.params.id), b = await json(c.req);
+ const nota = str(b.nota, 4000), tipo = S.TIPOS_GESTION.includes(b.tipo) ? b.tipo : null;
+ if (!tipo) throw new E(400, 'Elige el tipo de gestión.');
+ if (!nota) throw new E(400, 'Escribe primero la nota o el texto del acuerdo.');
+ if (!process.env.OPENROUTER_API_KEY) throw new E(503, 'Falta configurar OpenRouter: define OPENROUTER_API_KEY en Vercel para redactar con IA.');
+ const nombre = String(x.client || '').trim().split(/\s+/)[0] || 'cliente';
+ const modelo = process.env.OPENROUTER_MODEL || 'openrouter/free';
+ const sistema = [
+  'Eres el asistente de redacción de un despacho jurídico en Jalisco, México.',
+  'Convierte la nota interna del juzgado en un aviso breve para el cliente, en español mexicano y palabras sencillas, sin tecnicismos legales.',
+  `Saluda al cliente por su primer nombre (${nombre}).`,
+  'Conserva exactas las fechas, horas y nombres que aparezcan en la nota.',
+  'No inventes hechos, no prometas resultados y no menciones a la contraparte ni datos internos del despacho.',
+  'Máximo 120 palabras. Responde solo con el texto del aviso, sin comillas ni explicaciones.'
+ ].join(' ');
+ const usuario = `Primer nombre del cliente: ${nombre}\nMateria: ${x.materia}\nTipo de gestión: ${tipo}\nNota interna:\n${nota}`;
+ let r;
+ try {
+  r = await fetch(process.env.OPENROUTER_API_URL || 'https://openrouter.ai/api/v1/chat/completions', {
+   method: 'POST',
+   headers: { Authorization: `Bearer ${process.env.OPENROUTER_API_KEY}`, 'Content-Type': 'application/json', 'HTTP-Referer': process.env.APP_URL || 'https://cja-olive.vercel.app', 'X-Title': 'CJA' },
+   body: JSON.stringify({ model: modelo, temperature: 0.3, max_tokens: 300, messages: [{ role: 'system', content: sistema }, { role: 'user', content: usuario }] }),
+   signal: AbortSignal.timeout(20000) });
+ } catch (e) {
+  throw new E(502, e?.name === 'TimeoutError' || e?.name === 'AbortError' ? 'OpenRouter tardó demasiado en responder. Inténtalo otra vez.' : `No se pudo redactar con IA: ${errorSeguro(e)}`);
+ }
+ const d = await r.json().catch(() => ({}));
+ if (!r.ok) throw new E(502, `OpenRouter respondió ${r.status}: ${errorSeguro(d.error?.message || 'error sin detalle')}`);
+ const texto = String(d.choices?.[0]?.message?.content || '').trim().replace(/^["“]|["”]$/g, '').trim();
+ if (!texto) throw new E(502, 'OpenRouter no devolvió texto. Inténtalo otra vez o escribe el aviso manualmente.');
+ await audit(c.u.id, 'redactar_ia', `${x.exp}: ${tipo}`, c.ip);
+ return { ok: true, texto: texto.slice(0, 2000), modelo };
 });
 
 /* Calendario */
