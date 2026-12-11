@@ -89,7 +89,7 @@ const int = v => { const n = parseInt(v, 10); return Number.isFinite(n) ? n : nu
 /* ---------- Configuración y reglas ---------- */
 async function cfg() {
  const o = {}; for (const r of await q('SELECT k,v FROM settings')) o[r.k] = r.v;
- return { cad_civil: +o.cad_civil, cad_mercantil: +o.cad_mercantil, cad_familiar: +o.cad_familiar, media: +o.media, alta: +o.alta, urg: +o.urg, min_lado: +o.min_lado, inhabiles: o.inhabiles || '', whatsapp: o.whatsapp || '' };
+ return { cad_civil: +o.cad_civil, cad_mercantil: +o.cad_mercantil, cad_familiar: +o.cad_familiar, media: +o.media, alta: +o.alta, urg: +o.urg, min_lado: +o.min_lado, inhabiles: o.inhabiles || '', whatsapp: o.whatsapp || '', resumen_para: o.resumen_para || '' };
 }
 const CASE_SQL = `SELECT c.*, cl.name AS client, cl.phone AS client_phone, a.name AS abogado, p.name AS pasante FROM cases c
  JOIN clients cl ON cl.id=c.client_id LEFT JOIN users a ON a.id=c.abogado_id LEFT JOIN users p ON p.id=c.pasante_id`;
@@ -114,6 +114,102 @@ async function eventsFor(u, from, to) {
  const auto = (await casesFor(u)).filter(c => c.limite && c.limite >= from && c.limite <= to).map(c => ({ id: null, case_id: c.id, client_id: c.client_id, exp: c.exp, client: c.client, fecha: c.limite, hora: '', kind: 'caducidad', texto: 'Límite de caducidad si no hay promoción', auto: 1, hecho: 0 }));
  return rows.concat(auto).sort((a, b) => (a.fecha + a.hora).localeCompare(b.fecha + b.hora));
 }
+
+/* ---------- Notificaciones (cola WhatsApp/correo) ---------- */
+const ahora = () => { const d = new Date(); return `${S.iso(d)} ${S.pad(d.getHours())}:${S.pad(d.getMinutes())}:${S.pad(d.getSeconds())}`; };
+const telIntl = v => { let d = String(v || '').replace(/\D/g, ''); if (d.length === 10) d = '52' + d; return d.length >= 11 && d.length <= 15 ? d : ''; };
+const maskDest = (canal, d) => canal === 'correo' ? String(d).replace(/^(.{1,2})[^@]*(@.*)$/, '$1***$2') : '***' + String(d).slice(-4);
+async function encolar({ dedupe, tipo = 'aviso', canal, destinatario, client_id = null, case_id = null, aviso_id = null, texto, programada_para = null }) {
+ const r = await q1(`INSERT INTO notifications(dedupe_key,tipo,canal,destinatario,client_id,case_id,aviso_id,texto,programada_para)
+  VALUES(?,?,?,?,?,?,?,?,COALESCE(?, to_char(now() AT TIME ZONE 'America/Mexico_City', 'YYYY-MM-DD HH24:MI:SS')))
+  ON CONFLICT(dedupe_key) DO NOTHING RETURNING id`, dedupe, tipo, canal, destinatario, client_id, case_id, aviso_id, texto, programada_para);
+ if (r) return { id: r.id, nueva: true };
+ const ya = await q1('SELECT id FROM notifications WHERE dedupe_key=?', dedupe);
+ return { id: ya?.id, nueva: false };
+}
+/* Al publicarse un aviso se encola por cada canal con contacto y consentimiento. Idempotente por aviso+canal. */
+const EMAIL_OK = v => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v);
+async function encolarAviso(avisoId) {
+ const a = await q1(`SELECT a.*, cl.phone, cl.email, cl.whatsapp_ok, cl.email_ok FROM avisos a JOIN clients cl ON cl.id=a.client_id WHERE a.id=?`, avisoId);
+ if (!a || a.estado !== 'publicado') return [];
+ const texto = a.texto + (a.comentario ? `\n\nComentario de tu abogado: ${a.comentario}` : ''), ids = [];
+ const tel = telIntl(a.phone);
+ if (tel && a.whatsapp_ok) ids.push((await encolar({ dedupe: `aviso:${a.id}:whatsapp`, canal: 'whatsapp', destinatario: tel, client_id: a.client_id, case_id: a.case_id, aviso_id: a.id, texto })).id);
+ const email = String(a.email || '').trim().toLowerCase();
+ if (email && EMAIL_OK(email) && a.email_ok) ids.push((await encolar({ dedupe: `aviso:${a.id}:correo`, canal: 'correo', destinatario: email, client_id: a.client_id, case_id: a.case_id, aviso_id: a.id, texto })).id);
+ return ids.filter(Boolean);
+}
+function proveedor(canal) {
+ if (canal === 'whatsapp') return process.env.WHATSAPP_TOKEN && process.env.WHATSAPP_PHONE_NUMBER_ID ? 'whatsapp' : null;
+ return process.env.RESEND_API_KEY && process.env.EMAIL_FROM ? 'resend' : null;
+}
+const sinProveedorMsg = canal => canal === 'whatsapp'
+ ? 'Falta configurar WhatsApp: define WHATSAPP_TOKEN y WHATSAPP_PHONE_NUMBER_ID en Vercel.'
+ : 'Falta configurar el correo: define RESEND_API_KEY y EMAIL_FROM en Vercel.';
+function errorSeguro(e) {
+ let m = String(e?.message || e || 'Error desconocido');
+ for (const k of ['WHATSAPP_TOKEN', 'RESEND_API_KEY', 'CRON_SECRET']) if (process.env[k]) m = m.split(process.env[k]).join('[oculto]');
+ return m.slice(0, 500);
+}
+async function enviarWhatsApp(n) {
+ const plantilla = n.tipo === 'resumen' ? process.env.WHATSAPP_TEMPLATE_RESUMEN : process.env.WHATSAPP_TEMPLATE_AVISO;
+ const url = process.env.WHATSAPP_API_URL || `https://graph.facebook.com/${process.env.WHATSAPP_API_VERSION || 'v21.0'}/${process.env.WHATSAPP_PHONE_NUMBER_ID}/messages`;
+ const body = plantilla
+  ? { messaging_product: 'whatsapp', recipient_type: 'individual', to: n.destinatario, type: 'template', template: { name: plantilla, language: { code: process.env.WHATSAPP_TEMPLATE_LANG || 'es_MX' }, components: [{ type: 'body', parameters: [{ type: 'text', text: n.texto.replace(/\s+/g, ' ').slice(0, 1000) }] }] } }
+  : { messaging_product: 'whatsapp', recipient_type: 'individual', to: n.destinatario, type: 'text', text: { preview_url: false, body: n.texto.slice(0, 4096) } };
+ const r = await fetch(url, { method: 'POST', headers: { Authorization: `Bearer ${process.env.WHATSAPP_TOKEN}`, 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal: AbortSignal.timeout(10000) });
+ const d = await r.json().catch(() => ({}));
+ if (!r.ok) throw new Error(`WhatsApp respondió ${r.status}: ${d.error?.message || 'error sin detalle'}`);
+ return d.messages?.[0]?.id || '';
+}
+async function enviarCorreo(n) {
+ const r = await fetch(process.env.RESEND_API_URL || 'https://api.resend.com/emails', {
+  method: 'POST', headers: { Authorization: `Bearer ${process.env.RESEND_API_KEY}`, 'Content-Type': 'application/json' },
+  body: JSON.stringify({ from: process.env.EMAIL_FROM, to: [n.destinatario], subject: n.tipo === 'resumen' ? 'CJA · Resumen del día' : 'CJA · Avance de tu asunto', text: n.texto }),
+  signal: AbortSignal.timeout(10000) });
+ const d = await r.json().catch(() => ({}));
+ if (!r.ok) throw new Error(`Resend respondió ${r.status}: ${d.message || d.name || 'error sin detalle'}`);
+ return d.id || '';
+}
+/* Procesa la cola: sin proveedor queda registrada como sin_proveedor (reintentable); con proveedor registra intento, error e id. */
+async function procesarNotificaciones(ids = null, limite = 50) {
+ const filtro = ids?.length ? ` AND id IN (${ids.map(() => '?').join(',')})` : '';
+ const corte = (() => { const d = new Date(Date.now() - 15 * 60e3); return `${S.iso(d)} ${S.pad(d.getHours())}:${S.pad(d.getMinutes())}:${S.pad(d.getSeconds())}`; })();
+ const rows = await q(`SELECT * FROM notifications WHERE (estado IN ('pendiente','error','sin_proveedor') OR (estado='enviando' AND updated_at<?)) AND intentos < 5${filtro} ORDER BY id LIMIT ${+limite || 50}`, corte, ...(ids || []));
+ const out = { revisadas: rows.length, enviadas: 0, errores: 0, sin_proveedor: 0 };
+ for (const n of rows) {
+  if (!proveedor(n.canal)) {
+   await run("UPDATE notifications SET estado='sin_proveedor', ultimo_error=?, updated_at=? WHERE id=? AND estado<>'enviada'", sinProveedorMsg(n.canal), ahora(), n.id);
+   out.sin_proveedor++; continue;
+  }
+  const claim = await run("UPDATE notifications SET estado='enviando', intentos=intentos+1, updated_at=? WHERE id=? AND (estado IN ('pendiente','error','sin_proveedor') OR (estado='enviando' AND updated_at<?)) AND intentos<5", ahora(), n.id, corte);
+  if (!claim.changes) continue;
+  try {
+   const pid = n.canal === 'whatsapp' ? await enviarWhatsApp(n) : await enviarCorreo(n);
+   await run("UPDATE notifications SET estado='enviada', proveedor_id=?, ultimo_error='', enviada_at=?, updated_at=? WHERE id=?", String(pid || ''), ahora(), ahora(), n.id);
+   out.enviadas++;
+  } catch (e) {
+   await run("UPDATE notifications SET estado='error', ultimo_error=?, updated_at=? WHERE id=?", errorSeguro(e), ahora(), n.id);
+   out.errores++;
+  }
+ }
+ return out;
+}
+/* Nunca debe romperse el flujo del aviso por un fallo de envío */
+async function procesarSeguro(ids) { try { if (ids?.length) await procesarNotificaciones(ids); } catch (e) { console.error('Notificaciones:', errorSeguro(e)); } }
+async function publicarAviso(id) { await procesarSeguro(await encolarAviso(id)); }
+
+/* Resumen interno del día, con la misma lógica del calendario */
+async function resumenDelDia(fecha = S.hoy()) {
+ const C = await cfg(), inh = S.inhSet(C.inhabiles), dir = { role: 'director' };
+ const evs = await eventsFor(dir, fecha, S.addBiz(fecha, 5, inh)), cs = await casesFor(dir);
+ const hoy = evs.filter(e => e.fecha === fecha && !e.hecho);
+ const prox = evs.filter(e => e.fecha > fecha && ['termino', 'caducidad', 'baja', 'audiencia'].includes(e.kind) && !e.hecho);
+ const urg = cs.filter(c => c.lv === 3);
+ const line = e => `• ${e.hora ? S.h12(e.hora) + ' · ' : ''}${(S.KIND[e.kind] || S.KIND.nota)[0]} · ${e.client} (Exp. ${e.exp}): ${e.texto}`;
+ return `*CJA · Agenda del ${S.fL(fecha)}*\n\nHoy:\n${hoy.length ? hoy.map(line).join('\n') : '• Sin pendientes agendados.'}\n\nPróximos términos y audiencias (5 días hábiles):\n${prox.length ? prox.map(e => `• ${S.fN(e.fecha)} · ${(S.KIND[e.kind] || S.KIND.nota)[0]} · ${e.client} (Exp. ${e.exp}): ${e.texto}`).join('\n') : '• Ninguno.'}\n\nExpedientes urgentes por falta de movimiento: ${urg.length}${urg.length ? '\n' + urg.map(c => `• ${c.client} (Exp. ${c.exp}): ${c.sm} días sin movimiento${c.rest !== null ? `; caducidad en ${c.rest} días (${S.fN(c.limite)})` : ''}`).join('\n') : ''}`;
+}
+const destinatariosResumen = txt => [...new Set(String(txt || '').split(/[,;\n]+/).map(telIntl).filter(Boolean))];
 
 /* ---------- Archivos ---------- */
 const clean = s => String(s).replace(/[\\/:*?"<>|\x00-\x1f]/g, ' ').replace(/\s+/g, ' ').replace(/^[.\s]+|[.\s]+$/g, '').slice(0, 90) || 'Documento';
@@ -300,18 +396,24 @@ route('POST', '/api/clients', DIRABO, async c => {
  const d = await caseData(b, null);
  let username = null;
  if (b.crear_acceso) { username = str(b.username, 40).toLowerCase() || await uniqUser(S.userSugg(name)); await checkUserFields(username, null); }
- return tx(async () => {
-  const id = await ins('INSERT INTO clients(name,phone,email,privacy_ok) VALUES(?,?,?,?)', name, phone, email, b.privacy_ok ? 1 : 0);
+ const priv = b.privacy_ok ? 1 : 0;
+ const waOk = b.whatsapp_ok === undefined ? priv : b.whatsapp_ok ? 1 : 0;
+ const emOk = b.email_ok === undefined ? priv : b.email_ok ? 1 : 0;
+ let bienvenida = null;
+ const out = await tx(async () => {
+  const id = await ins('INSERT INTO clients(name,phone,email,privacy_ok,whatsapp_ok,email_ok) VALUES(?,?,?,?,?,?)', name, phone, email, priv, waOk, emOk);
   const cid = await insertCase(id, tipo, d, c.u.id);
   const docs = Array.isArray(b.docs) ? b.docs : [];
   for (const x of docs) if (!x.entregado && str(x.nombre)) await run('INSERT INTO doc_requests(client_id,case_id,nombre) VALUES(?,?,?)', id, cid, str(x.nombre, 120));
   await run('INSERT INTO movements(case_id,fecha,tipo,texto,autor_id) VALUES(?,?,?,?,?)', cid, S.hoy(), 'Alta de cliente', `Alta para ${tipo[1].toLowerCase()}. Documentos pendientes: ${docs.filter(x => !x.entregado).length}.`, c.u.id);
   let acceso = null;
   if (username) { const temp = tempPass(); await run("INSERT INTO users(username,email,name,role,client_id,pass_hash,must_change) VALUES(?,?,?,'cliente',?,?,1)", username, null, name, id, hashPass(temp)); acceso = { username, temp }; }
-  if (b.privacy_ok) await run('INSERT INTO avisos(client_id,case_id,texto,autor_id) VALUES(?,?,?,?)', id, cid, `Hola ${name.split(' ')[0]}, te damos la bienvenida a CJA. Aquí verás cada avance de tu asunto, en palabras sencillas.`, c.u.id);
+  if (b.privacy_ok) bienvenida = await ins('INSERT INTO avisos(client_id,case_id,texto,autor_id) VALUES(?,?,?,?)', id, cid, `Hola ${name.split(' ')[0]}, te damos la bienvenida a CJA. Aquí verás cada avance de tu asunto, en palabras sencillas.`, c.u.id);
   await audit(c.u.id, 'alta_cliente', name, c.ip);
   return { id, case_id: cid, acceso };
  });
+ if (bienvenida) await publicarAviso(bienvenida);
+ return out;
 });
 route('GET', '/api/clients/:id', STAFF, async c => {
  const id = +c.params.id; if (!await clientVisible(c.u, id)) throw new E(404, 'Cliente no encontrado.');
@@ -360,7 +462,12 @@ route('POST', '/api/clients/:id/cases', DIRABO, async c => {
 });
 route('PATCH', '/api/clients/:id', DIRABO, async c => {
  const id = +c.params.id, b = await json(c.req), cl = await q1('SELECT * FROM clients WHERE id=?', id); if (!cl) throw new E(404, 'Cliente no encontrado.');
- await run('UPDATE clients SET name=?, phone=?, email=?, privacy_ok=? WHERE id=?', str(b.name ?? cl.name, 120) || cl.name, str(b.phone ?? cl.phone, 40), str(b.email ?? cl.email, 120), b.privacy_ok === undefined ? cl.privacy_ok : b.privacy_ok ? 1 : 0, id);
+ const priv = b.privacy_ok === undefined ? cl.privacy_ok : b.privacy_ok ? 1 : 0;
+ const waOk = b.whatsapp_ok === undefined ? (b.privacy_ok === false ? 0 : cl.whatsapp_ok) : b.whatsapp_ok ? 1 : 0;
+ const emOk = b.email_ok === undefined ? (b.privacy_ok === false ? 0 : cl.email_ok) : b.email_ok ? 1 : 0;
+ const email = str(b.email ?? cl.email, 120).toLowerCase();
+ if (email && !EMAIL.test(email)) throw new E(400, 'El correo del cliente no es válido.');
+ await run('UPDATE clients SET name=?, phone=?, email=?, privacy_ok=?, whatsapp_ok=?, email_ok=? WHERE id=?', str(b.name ?? cl.name, 120) || cl.name, str(b.phone ?? cl.phone, 40), email, priv, waOk, emOk, id);
  await audit(c.u.id, 'editar_cliente', cl.name, c.ip); return { ok: true };
 });
 route('POST', '/api/clients/:id/requests', STAFF, async c => {
@@ -369,7 +476,8 @@ route('POST', '/api/clients/:id/requests', STAFF, async c => {
  const case_id = int(b.case_id) && await q1('SELECT 1 FROM cases WHERE id=? AND client_id=?', int(b.case_id), id) ? int(b.case_id) : null;
  await run('INSERT INTO doc_requests(client_id,case_id,nombre,nota) VALUES(?,?,?,?)', id, case_id, nombre, str(b.nota, 300));
  const cl = await q1('SELECT name FROM clients WHERE id=?', id);
- await run('INSERT INTO avisos(client_id,case_id,texto,autor_id) VALUES(?,?,?,?)', id, case_id, `Hola ${cl.name.split(' ')[0]}, para avanzar con tu asunto necesitamos este documento: ${nombre}. Puedes subirlo desde tu portal de CJA.`, c.u.id);
+ const avisoId = await ins('INSERT INTO avisos(client_id,case_id,texto,autor_id) VALUES(?,?,?,?)', id, case_id, `Hola ${cl.name.split(' ')[0]}, para avanzar con tu asunto necesitamos este documento: ${nombre}. Puedes subirlo desde tu portal de CJA.`, c.u.id);
+ await publicarAviso(avisoId);
  return { ok: true };
 });
 
@@ -403,7 +511,7 @@ route('POST', '/api/cases/:id/gestiones', STAFF, async c => {
  if (f.ev_agendar === '1' && !evOk) throw new E(400, 'Revisa la fecha que se va a agendar.');
  const aviso = str(f.aviso_texto, 2000), carpeta = `${expFolder(x)}/${folderFor(tipo)}`;
  const rel = file ? await store(x.client, carpeta, `${tipo} - Exp ${String(x.exp).replace(/\//g, '-')}`, file.ext, fl.file.data, file.mime) : null;
- return tx(async () => {
+ const out = await tx(async () => {
   let docId = null;
   if (file) docId = await ins("INSERT INTO documents(client_id,case_id,nombre,carpeta,archivo,mime,size,ancho,alto,estado,subido_por) VALUES(?,?,?,?,?,?,?,?,?,'aceptado',?)", x.client_id, x.id, `${tipo} ${S.fN(T)}`, carpeta, rel, file.mime, fl.file.data.length, file.w, file.h, c.u.id);
   await run('INSERT INTO movements(case_id,fecha,tipo,texto,autor_id,document_id) VALUES(?,?,?,?,?,?)', x.id, T, tipo, texto, c.u.id, docId);
@@ -414,6 +522,8 @@ route('POST', '/api/cases/:id/gestiones', STAFF, async c => {
   await audit(c.u.id, 'gestion', `${x.exp}: ${tipo}`, c.ip);
   return { ok: true, agendado: evOk ? f.ev_fecha : null, aviso: estado, aviso_id };
  });
+ if (out.aviso === 'publicado' && out.aviso_id) await publicarAviso(out.aviso_id);
+ return out;
 });
 
 /* Calendario */
@@ -448,7 +558,13 @@ async function avisoFor(u, id) {
  if (!a) throw new E(404, 'Aviso no encontrado.');
  return a;
 }
-route('POST', '/api/avisos/:id/aprobar', DIRABO, async c => { const a = await avisoFor(c.u, +c.params.id); await run("UPDATE avisos SET estado='publicado', aprobado_por=? WHERE id=?", c.u.id, a.id); await audit(c.u.id, 'aprobar_aviso', String(a.id), c.ip); return { ok: true }; });
+route('POST', '/api/avisos/:id/aprobar', DIRABO, async c => {
+ const a = await avisoFor(c.u, +c.params.id);
+ await run("UPDATE avisos SET estado='publicado', aprobado_por=COALESCE(aprobado_por,?) WHERE id=?", c.u.id, a.id);
+ await audit(c.u.id, 'aprobar_aviso', String(a.id), c.ip);
+ await publicarAviso(a.id);
+ return { ok: true };
+});
 route('POST', '/api/avisos/:id/whatsapp', STAFF, async c => { const a = await avisoFor(c.u, +c.params.id); await run('UPDATE avisos SET whatsapp_abierto=1 WHERE id=?', a.id); return { ok: true }; });
 
 /* Documentos */
@@ -488,15 +604,17 @@ route('POST', '/api/documents/:id/revisar', STAFF, async c => {
  const b = await json(c.req), estado = b.estado === 'aceptado' ? 'aceptado' : b.estado === 'ilegible' ? 'ilegible' : null, motivo = str(b.motivo, 300);
  if (!estado) throw new E(400, 'Estado inválido.');
  if (estado === 'ilegible' && !motivo) throw new E(400, 'Explica por qué no se lee, para que el cliente sepa qué corregir.');
+ let avisoIlegible = null;
  await tx(async () => {
   await run('UPDATE documents SET estado=?, motivo=? WHERE id=?', estado, estado === 'ilegible' ? motivo : '', d.id);
   if (estado === 'ilegible') {
    if (d.request_id) await run("UPDATE doc_requests SET estado='pendiente', nota=? WHERE id=?", motivo, d.request_id);
    else await run('INSERT INTO doc_requests(client_id,case_id,nombre,nota) VALUES(?,?,?,?)', d.client_id, d.case_id, d.nombre, motivo);
    const cl = await q1('SELECT name FROM clients WHERE id=?', d.client_id);
-   await run('INSERT INTO avisos(client_id,case_id,texto,autor_id) VALUES(?,?,?,?)', d.client_id, d.case_id, `Hola ${cl.name.split(' ')[0]}, el documento “${d.nombre}” que nos enviaste no se alcanza a leer bien (${motivo.toLowerCase()}). Por favor vuelve a subirlo desde tu portal.`, c.u.id);
+   avisoIlegible = await ins('INSERT INTO avisos(client_id,case_id,texto,autor_id) VALUES(?,?,?,?)', d.client_id, d.case_id, `Hola ${cl.name.split(' ')[0]}, el documento “${d.nombre}” que nos enviaste no se alcanza a leer bien (${motivo.toLowerCase()}). Por favor vuelve a subirlo desde tu portal.`, c.u.id);
   }
  });
+ if (avisoIlegible) await publicarAviso(avisoIlegible);
  await audit(c.u.id, 'revisar_documento', `${d.nombre}: ${estado}`, c.ip);
  return { ok: true };
 });
@@ -534,6 +652,12 @@ route('GET', '/api/panel', STAFF, async c => {
  };
 });
 
+function resumenParaValido(v) {
+ const partes = String(v || '').split(/[,;\n]+/).filter(Boolean), nums = partes.map(telIntl);
+ if (nums.some(n => !n)) throw new E(400, 'Revisa los números del resumen: escribe números de WhatsApp de 10 dígitos separados por coma.');
+ return [...new Set(nums)].join(',').slice(0, 500);
+}
+
 /* Ajustes y bitácora */
 route('GET', '/api/settings', STAFF, async () => ({ ...await cfg(), max_mb: MAX_UPLOAD / 1048576 }));
 route('PUT', '/api/settings', ['director'], async c => {
@@ -544,10 +668,42 @@ route('PUT', '/api/settings', ['director'], async c => {
   for (const k of nums) if (b[k] !== undefined) await set(String(int(b[k])), k);
   if (b.inhabiles !== undefined) await set([...S.inhSet(b.inhabiles)].sort().join('\n'), 'inhabiles');
   if (b.whatsapp !== undefined) await set(str(b.whatsapp, 30), 'whatsapp');
+  if (b.resumen_para !== undefined) await set(resumenParaValido(b.resumen_para), 'resumen_para');
  });
  await audit(c.u.id, 'ajustes', '', c.ip); return { ...await cfg(), max_mb: MAX_UPLOAD / 1048576 };
 });
 route('GET', '/api/audit', ['director'], () => q('SELECT a.*, u.name FROM audit a LEFT JOIN users u ON u.id=a.user_id ORDER BY a.id DESC LIMIT 300'));
+/* Cola de notificaciones: personal, con destinatario enmascarado. El pasante solo ve las de sus expedientes. */
+route('GET', '/api/notificaciones', STAFF, async c => {
+ const [w, p] = scope(c.u);
+ const rows = await q(`SELECT n.id,n.tipo,n.canal,n.destinatario,n.client_id,n.case_id,n.aviso_id,n.estado,n.intentos,n.ultimo_error,n.proveedor_id,n.programada_para,n.enviada_at,n.created_at,
+  cl.name AS client, cs.exp FROM notifications n LEFT JOIN clients cl ON cl.id=n.client_id LEFT JOIN cases cs ON cs.id=n.case_id
+  WHERE 1=1${c.u.role === 'pasante' ? w.replaceAll('c.', 'cs.') : ''} ORDER BY n.id DESC LIMIT 100`, ...(c.u.role === 'pasante' ? p : []));
+ return rows.map(n => ({ ...n, destinatario: maskDest(n.canal, n.destinatario) }));
+});
+
+/* Cron del resumen interno (Vercel Cron, lun–vie 9:00 de Guadalajara = 15:00 UTC).
+   WhatsApp Business API no envía a grupos: se manda a cada número individual de Ajustes → resumen_para. */
+route('GET', '/api/cron/resumen', null, async c => {
+ const secreto = process.env.CRON_SECRET || '';
+ if (!secreto) throw new E(503, 'Falta configurar CRON_SECRET en Vercel para activar el resumen programado.');
+ const dado = String(c.req.headers.authorization || '').replace(/^Bearer\s+/i, '');
+ const ok = crypto.timingSafeEqual(crypto.createHash('sha256').update(dado).digest(), crypto.createHash('sha256').update(secreto).digest());
+ if (!ok) throw new E(401, 'No autorizado.');
+ const fecha = S.hoy(), C = await cfg(), dest = destinatariosResumen(C.resumen_para);
+ let encolados = 0;
+ if (dest.length) {
+  const texto = await resumenDelDia(fecha);
+  for (const d of dest) {
+   const r = await encolar({ dedupe: `resumen:${fecha}:whatsapp:${d}`, tipo: 'resumen', canal: 'whatsapp', destinatario: d, texto, programada_para: `${fecha} 09:00:00` });
+   if (r.nueva) encolados++;
+  }
+ }
+ const proceso = await procesarNotificaciones();
+ const cola = Object.fromEntries((await q('SELECT estado, COUNT(*) AS n FROM notifications GROUP BY estado')).map(r => [r.estado, r.n]));
+ await audit(null, 'cron_resumen', `${fecha}: ${encolados} encolados`, c.ip);
+ return { ok: true, fecha, destinatarios: dest.length, resumen_encolados: encolados, proceso, cola };
+});
 route('GET', '/api/salud', null, async () => ({ ok: true, base: db.kind, documentos: files.kind }));
 
 /* ---------- Atención de solicitudes ---------- */

@@ -216,9 +216,9 @@ async function vCal() {
  <div class="row"><button class="btn" data-act="calMov" data-n="-1" aria-label="Mes anterior">‹</button><b style="min-width:150px;text-align:center">${S.cap(S.MES[md.getMonth()])} ${md.getFullYear()}</b><button class="btn" data-act="calMov" data-n="1" aria-label="Mes siguiente">›</button><button class="btn" data-act="calHoy">Hoy</button><button class="btn pri" data-act="evNew">${ic('plus', 18)} Agendar</button></div></div>
  <div class="grid calg"><div class="scroll"><div class="cal">${cells}</div></div>
  <div class="grid" style="align-content:start"><div class="card"><h2>${S.cap(S.fL(calSel))}</h2><div class="list">${day.length ? day.map(e => evItem(e)).join('') : `<p class="muted">${S.habil(calSel, inh) ? 'Sin fechas.' : 'Día inhábil.'}</p>`}</div></div>
- <div class="card"><h2>Resumen de las 9 a. m.</h2><p class="muted sm" style="margin-top:-6px">Agenda del día seleccionado para el grupo del despacho.</p><div class="bub" id="res">${esc(resumen(calSel, evs, cs, inh))}</div>
+ <div class="card"><h2>Resumen de las 9 a. m.</h2><p class="muted sm" style="margin-top:-6px">Agenda del día seleccionado para el equipo del despacho.</p><div class="bub" id="res">${esc(resumen(calSel, evs, cs, inh))}</div>
  <div class="row" style="margin-top:12px"><button class="btn sm" data-act="copyRes">Copiar</button>${CFG.whatsapp ? `<a class="btn sm pri" target="_blank" rel="noopener" href="${esc(waLink(CFG.whatsapp, resumen(calSel, evs, cs, inh)) || '#')}">Abrir en WhatsApp</a>` : `<span class="muted sm">${can('director') ? 'Agrega el WhatsApp del despacho en Ajustes.' : 'El director debe registrar el WhatsApp del despacho.'}</span>`}</div>
- <p class="muted sm">El envío automático de lunes a viernes a las 9 a. m. requiere conectar la API oficial de WhatsApp Business (siguiente fase).</p></div></div></div>`;
+ <p class="muted sm">El envío automático de lunes a viernes a las 9 a. m. va a los números individuales de Ajustes (WhatsApp Business no envía a grupos) y requiere la API oficial configurada en Vercel.</p></div></div></div>`;
 }
 function resumen(d, evs, cs, inh) {
  const hoy = evs.filter(e => e.fecha === d && !e.hecho), lim = S.addBiz(d, 5, inh);
@@ -240,16 +240,18 @@ async function vControl() {
 }
 
 async function vMens() {
- const av = await api('/api/avisos'), pend = av.filter(a => a.estado === 'pendiente');
+ const [av, notif] = await Promise.all([api('/api/avisos'), api('/api/notificaciones').catch(() => [])]), pend = av.filter(a => a.estado === 'pendiente');
+ const EST = { pendiente: 'En cola', enviando: 'Enviando', enviada: 'Enviada', error: 'Error, se reintentará', sin_proveedor: 'Sin proveedor configurado' };
+ const cola = notif.length ? `<h2 style="margin-top:24px">Envíos automáticos recientes</h2><div class="card scroll"><table class="tbl stack"><thead><tr><th>Fecha</th><th>Canal</th><th>Destinatario</th><th>Cliente</th><th>Estado</th></tr></thead><tbody>${notif.slice(0, 30).map(n => `<tr><td data-l="Fecha">${fDT(n.created_at)}</td><td data-l="Canal">${n.tipo === 'resumen' ? 'Resumen · ' : ''}${n.canal === 'whatsapp' ? 'WhatsApp' : 'Correo'}</td><td data-l="Destinatario">${esc(n.destinatario)}</td><td data-l="Cliente">${esc(n.client || 'Equipo del despacho')}${n.exp ? ` · Exp. ${esc(n.exp)}` : ''}</td><td data-l="Estado">${EST[n.estado] || n.estado}${n.intentos ? ` · ${n.intentos} intento${n.intentos > 1 ? 's' : ''}` : ''}${n.ultimo_error ? `<br><span class="muted sm">${esc(n.ultimo_error)}</span>` : ''}</td></tr>`).join('')}</tbody></table></div>` : '';
  const item = a => {
   const wa = a.estado === 'publicado' ? waLink(a.phone, avisoFull(a)) : null;
-  return `<div class="card"><div class="row sp"><div><b>${esc(a.client)}</b>${a.exp ? ` · Exp. ${esc(a.exp)}` : ''}<div class="muted sm">${fDT(a.created_at)} · Escribió ${esc(a.autor || 'CJA')}${a.aprobo ? ` · Aprobó ${esc(a.aprobo)}` : ''}</div></div>${a.estado === 'pendiente' ? '<span class="pill p1">Por aprobar</span>' : a.whatsapp_abierto ? '<span class="pill p0">Enviado por WhatsApp</span>' : '<span class="pill">Publicado en portal</span>'}</div>
+  return `<div class="card"><div class="row sp"><div><b>${esc(a.client)}</b>${a.exp ? ` · Exp. ${esc(a.exp)}` : ''}<div class="muted sm">${fDT(a.created_at)} · Escribió ${esc(a.autor || 'CJA')}${a.aprobo ? ` · Aprobó ${esc(a.aprobo)}` : ''}</div></div>${a.estado === 'pendiente' ? '<span class="pill p1">Por aprobar</span>' : a.whatsapp_abierto ? '<span class="pill p0">WhatsApp abierto manualmente</span>' : '<span class="pill">Publicado en portal</span>'}</div>
   <div class="bub" style="margin-top:12px">${esc(a.texto)}</div>${a.comentario ? `<div class="com"><b>Comentario del abogado:</b> ${esc(a.comentario)}</div>` : ''}
   <div class="row" style="margin-top:12px">${a.estado === 'pendiente' && can(...DIRABO) ? `<button class="btn sm pri" data-act="avOk" data-id="${a.id}">Aprobar y publicar</button>` : ''}${wa ? `<a class="btn sm" href="${esc(wa)}" target="_blank" rel="noopener" data-act="waMark" data-id="${a.id}">Enviar por WhatsApp</a>` : a.estado === 'publicado' ? '<span class="muted sm">Sin WhatsApp registrado</span>' : ''}</div></div>`;
  };
  return `<h1>Avisos a clientes</h1><p class="sub">Cada aviso aparece en el portal del cliente. Los avisos que escriben los pasantes esperan la aprobación de un abogado o del director.</p>
  ${pend.length ? `<h2>Por aprobar (${pend.length})</h2><div class="grid" style="margin-bottom:24px">${pend.map(item).join('')}</div>` : ''}
- <h2>Publicados</h2><div class="grid">${av.filter(a => a.estado === 'publicado').map(item).join('') || '<p class="muted">Aún no hay avisos.</p>'}</div>`;
+ <h2>Publicados</h2><div class="grid">${av.filter(a => a.estado === 'publicado').map(item).join('') || '<p class="muted">Aún no hay avisos.</p>'}</div>${cola}`;
 }
 
 async function vEquipo() {
@@ -270,7 +272,8 @@ async function vAjustes() {
  <div class="grid g2"><div class="card"><h2>Caducidad (días naturales sin promoción)</h2><div class="row">${n('sCc', 'Civil', CFG.cad_civil)}${n('sCm', 'Mercantil', CFG.cad_mercantil, 'Art. 1076 Código de Comercio')}${n('sCf', 'Familiar', CFG.cad_familiar, '0 = no se computa')}</div>
  <h2 style="margin-top:22px">Prioridad de seguimiento</h2><div class="row">${n('sMe', 'Media desde (días sin movimiento)', CFG.media)}${n('sAl', 'Alta desde', CFG.alta)}${n('sUr', 'Urgente si faltan para caducar', CFG.urg)}</div></div>
  <div class="card"><h2>Días inhábiles</h2><p class="muted sm" style="margin-top:-6px">Una fecha por línea (AAAA-MM-DD). Los sábados y domingos ya se descuentan.</p><textarea id="sIn" rows="7">${esc(CFG.inhabiles)}</textarea>
- <h2 style="margin-top:22px">Documentos y WhatsApp</h2><div class="row">${n('sMl', 'Tamaño mínimo de fotos (píxeles del lado corto)', CFG.min_lado)}<div class="f"><label for="sWa">WhatsApp del despacho (10 dígitos)</label><input id="sWa" type="text" inputmode="tel" value="${esc(CFG.whatsapp)}"></div></div></div></div>
+ <h2 style="margin-top:22px">Documentos y WhatsApp</h2><div class="row">${n('sMl', 'Tamaño mínimo de fotos (píxeles del lado corto)', CFG.min_lado)}<div class="f"><label for="sWa">WhatsApp del despacho (10 dígitos)</label><input id="sWa" type="text" inputmode="tel" value="${esc(CFG.whatsapp)}"></div></div>
+ <div class="f" style="margin-top:14px"><label for="sRes">Resumen de las 9 a. m. para (WhatsApp individuales, separados por coma)</label><input id="sRes" type="text" inputmode="tel" placeholder="33 1234 5678, 33 8765 4321" value="${esc(CFG.resumen_para || '')}"><div class="muted sm" style="margin-top:4px">De lunes a viernes. WhatsApp Business no envía a grupos: escribe el número de cada persona del equipo.</div></div></div></div>
  <div class="row end"><button class="btn pri" data-act="cfgSave">Guardar ajustes</button></div>`;
 }
 
@@ -428,7 +431,9 @@ async function openAlta() {
  ${caseMin()}
  <div class="row"><div class="f"><label for="xA">Abogado responsable</label><select id="xA">${opts([['', 'Elige'], ...abos.map(t => [t.id, t.name])], ME.role === 'abogado' ? ME.id : '')}</select></div><div class="f"><label for="xP">Pasante</label><select id="xP">${opts([['', 'Sin asignar'], ...pas.map(t => [t.id, t.name])])}</select></div></div></div>
  <div><label>Documentos que debe entregar (marca los que ya entregó)</label><div id="aD" class="det docs"></div>
- <label class="chk"><input type="checkbox" id="aPr"> Firmó el aviso de privacidad y acepta recibir avisos por WhatsApp y correo</label>
+ <label class="chk"><input type="checkbox" id="aPr"> Firmó el aviso de privacidad</label>
+ <label class="chk"><input type="checkbox" id="aWa"> Acepta recibir avisos por WhatsApp</label>
+ <label class="chk"><input type="checkbox" id="aEm"> Acepta recibir avisos por correo</label>
  <label class="chk"><input type="checkbox" id="aAc" checked> Crear su acceso al portal</label>
  <div id="aUw"><label for="aU">Usuario para entrar al portal</label><input id="aU" type="text" autocapitalize="none" spellcheck="false" placeholder="Se sugiere al escribir el nombre"></div>
  <p class="muted sm">Datos mínimos obligatorios: nombre, un medio de contacto, tipo de juicio, rol del cliente, contraparte, fecha de inicio y abogado. Si ya está radicado, también número, año y juzgado.</p></div></div>
@@ -443,7 +448,7 @@ async function altaConf() {
 }
 async function saveAlta() {
  const docs = $$('#aD input[data-doc]').map(i => ({ nombre: i.dataset.doc, entregado: i.checked }));
- const r = await api('/api/clients', { method: 'POST', body: { name: val('aN'), phone: val('aP'), email: val('aE'), via: val('aV'), ...caseBody(), abogado_id: val('xA'), pasante_id: val('xP'), privacy_ok: chk('aPr'), crear_acceso: chk('aAc'), username: val('aU'), docs } });
+ const r = await api('/api/clients', { method: 'POST', body: { name: val('aN'), phone: val('aP'), email: val('aE'), via: val('aV'), ...caseBody(), abogado_id: val('xA'), pasante_id: val('xP'), privacy_ok: chk('aPr'), whatsapp_ok: chk('aWa'), email_ok: chk('aEm'), crear_acceso: chk('aAc'), username: val('aU'), docs } });
  location.hash = 'cliente-' + r.id;
  if (r.acceso) credModal('Alta lista', r.acceso.username, r.acceso.temp, 'el cliente'); else { close(); toast('Alta lista.'); }
 }
@@ -499,9 +504,9 @@ const ACT = {
  altaSave: () => saveAlta(),
  cliEdit: async el => {
   const { client: c } = await api('/api/clients/' + el.dataset.id);
-  modal(`${head('Datos del cliente')}<label for="kN">Nombre completo</label><input id="kN" type="text" value="${esc(c.name)}"><div class="row"><div class="f"><label for="kP">WhatsApp</label><input id="kP" type="text" value="${esc(c.phone)}"></div><div class="f"><label for="kE">Correo</label><input id="kE" type="email" value="${esc(c.email)}"></div></div><label class="chk"><input type="checkbox" id="kPr"${c.privacy_ok ? ' checked' : ''}> Firmó el aviso de privacidad</label><p class="err"></p><div class="row end"><button class="btn" data-act="close">Cancelar</button><button class="btn pri" data-act="cliSave" data-id="${c.id}">Guardar</button></div>`);
+  modal(`${head('Datos del cliente')}<label for="kN">Nombre completo</label><input id="kN" type="text" value="${esc(c.name)}"><div class="row"><div class="f"><label for="kP">WhatsApp</label><input id="kP" type="text" value="${esc(c.phone)}"></div><div class="f"><label for="kE">Correo</label><input id="kE" type="email" value="${esc(c.email)}"></div></div><label class="chk"><input type="checkbox" id="kPr"${c.privacy_ok ? ' checked' : ''}> Firmó el aviso de privacidad</label><label class="chk"><input type="checkbox" id="kWa"${c.whatsapp_ok ? ' checked' : ''}> Acepta avisos por WhatsApp</label><label class="chk"><input type="checkbox" id="kEm"${c.email_ok ? ' checked' : ''}> Acepta avisos por correo</label><p class="err"></p><div class="row end"><button class="btn" data-act="close">Cancelar</button><button class="btn pri" data-act="cliSave" data-id="${c.id}">Guardar</button></div>`);
  },
- cliSave: async el => { await api('/api/clients/' + el.dataset.id, { method: 'PATCH', body: { name: val('kN'), phone: val('kP'), email: val('kE'), privacy_ok: chk('kPr') } }); close(); toast('Datos guardados.'); go(); },
+ cliSave: async el => { await api('/api/clients/' + el.dataset.id, { method: 'PATCH', body: { name: val('kN'), phone: val('kP'), email: val('kE'), privacy_ok: chk('kPr'), whatsapp_ok: chk('kWa'), email_ok: chk('kEm') } }); close(); toast('Datos guardados.'); go(); },
  caseEdit: async el => {
   await loadTeam(); CASES = await api('/api/cases'); const c = CASES.find(x => x.id === +el.dataset.id);
   modal(`${head('Editar expediente')}<label for="xV">Vía o asunto</label><input id="xV" type="text" value="${esc(c.via)}">${caseMin(c)}
@@ -528,7 +533,7 @@ const ACT = {
  userSave: async () => { const r = await api('/api/users', { method: 'POST', body: { role: val('uR'), client_id: val('uCl'), name: val('uNm'), username: val('uUs'), email: val('uEm') } }); credModal('Cuenta creada', r.username, r.temp, 'la persona'); TEAM = []; go(); },
  userReset: async el => { const r = await api(`/api/users/${el.dataset.id}/reset`, { method: 'POST' }); credModal('Contraseña restablecida', r.username, r.temp, 'la persona'); go(); },
  userAct: async el => { await api(`/api/users/${el.dataset.id}/active`, { method: 'POST', body: { active: el.dataset.on === '1' } }); TEAM = []; go(); },
- cfgSave: async () => { CFG = await api('/api/settings', { method: 'PUT', body: { cad_civil: val('sCc'), cad_mercantil: val('sCm'), cad_familiar: val('sCf'), media: val('sMe'), alta: val('sAl'), urg: val('sUr'), min_lado: val('sMl'), inhabiles: $('#sIn').value, whatsapp: val('sWa') } }); MINL = CFG.min_lado; toast('Ajustes guardados.'); go(); }
+ cfgSave: async () => { CFG = await api('/api/settings', { method: 'PUT', body: { cad_civil: val('sCc'), cad_mercantil: val('sCm'), cad_familiar: val('sCf'), media: val('sMe'), alta: val('sAl'), urg: val('sUr'), min_lado: val('sMl'), inhabiles: $('#sIn').value, whatsapp: val('sWa'), resumen_para: val('sRes') } }); MINL = CFG.min_lado; toast('Ajustes guardados.'); go(); }
 };
 
 /* ---------- Router y eventos ---------- */

@@ -5,6 +5,9 @@
   "functions": {
     "api/index.js": { "maxDuration": 30 }
   },
+  "crons": [
+    { "path": "/api/cron/resumen", "schedule": "0 15 * * 1-5" }
+  ],
   "rewrites": [
     { "source": "/api/:path*", "destination": "/api/index" }
   ],
