@@ -79,9 +79,9 @@ footer{padding:40px 0 56px;color:var(--mut);font-size:14px}
  <div class="hg"><div>
  <span class="tag"><b>CJA</b> Control jurídico del despacho · Base de datos</span>
  <h1>Todo en CJA gira alrededor del expediente</h1>
- <p class="lead">Hoy la aplicación guarda todo en 11 tablas de un solo archivo (<code>data/cja.db</code>) y los documentos en carpetas con el nombre de cada cliente. Para la fase 2 se agregan 13 tablas: recursos, oficios y exhortos, ruta de juzgados, promociones sugeridas, cobranza y envíos automáticos por WhatsApp. Antes de construirlas hay cuatro decisiones que tomar.</p>
+ <p class="lead">Hoy la aplicación guarda todo en 12 tablas de un solo archivo (<code>data/cja.db</code>) y los documentos en carpetas con el nombre de cada cliente. Para la fase 2 se agregan 13 tablas: recursos, oficios y exhortos, ruta de juzgados, promociones sugeridas, cobranza y envíos automáticos por WhatsApp. Antes de construirlas hay cuatro decisiones que tomar.</p>
  </div><div class="kp">
-  <div><b>11</b><span>tablas en uso hoy (MVP)</span></div>
+  <div><b>12</b><span>tablas en uso hoy (versión 2 de la base)</span></div>
   <div><b class="a">13</b><span>tablas nuevas para la fase 2</span></div>
   <div><b>1</b><span>archivo de base de datos, más la carpeta de documentos</span></div>
   <div><b>0</b><span>borrados físicos: los asuntos se archivan</span></div>
@@ -104,7 +104,7 @@ footer{padding:40px 0 56px;color:var(--mut);font-size:14px}
     <path d="M450 116 L450 198" marker-end="url(#ar)"/>
     <path d="M660 150 L572 236" marker-end="url(#ar)"/>
     <path d="M660 360 L572 318" marker-end="url(#ar)"/>
-    <path d="M450 420 L450 352" marker-end="url(#ar)"/>
+    <path d="M450 420 L450 372" marker-end="url(#ar)"/>
     <path d="M240 440 L330 330" marker-end="url(#ar)" stroke-dasharray="5 5"/>
     <path d="M560 490 L658 490" marker-end="url(#ar)"/>
    </g>
@@ -114,7 +114,7 @@ footer{padding:40px 0 56px;color:var(--mut);font-size:14px}
     <text x="460" y="162">client_id · case_id</text>
     <text x="598" y="232">case_id</text>
     <text x="598" y="358">case_id</text>
-    <text x="460" y="392">client_id · case_id</text>
+    <text x="460" y="402">client_id · case_id</text>
     <text x="264" y="390" text-anchor="end">reglas de cómputo</text>
     <text x="609" y="482" text-anchor="middle">ruta del archivo</text>
    </g>
@@ -130,12 +130,13 @@ footer{padding:40px 0 56px;color:var(--mut);font-size:14px}
     <text x="356" y="72" font-size="13" fill="#e9ecf2">avisos</text>
     <text x="356" y="94" font-size="13" fill="#f1c453">envios · fase 2</text>
 
-    <rect x="330" y="200" width="240" height="150" rx="12" fill="#1a2140" stroke="#7d95ff" stroke-width="2"/>
+    <rect x="330" y="200" width="240" height="170" rx="12" fill="#1a2140" stroke="#7d95ff" stroke-width="2"/>
     <text x="348" y="228" font-size="15" font-weight="800" fill="#e9ecf2">Expedientes</text>
     <text x="348" y="256" font-size="13" fill="#e9ecf2">clients</text>
     <text x="348" y="278" font-size="13" fill="#e9ecf2">cases</text>
-    <text x="348" y="300" font-size="13" fill="#f1c453">juzgados · fase 2</text>
-    <text x="348" y="322" font-size="13" fill="#f1c453">partes · fase 2</text>
+    <text x="348" y="300" font-size="13" fill="#e9ecf2">case_stages</text>
+    <text x="348" y="322" font-size="13" fill="#f1c453">juzgados · fase 2</text>
+    <text x="348" y="344" font-size="13" fill="#f1c453">partes · fase 2</text>
 
     <rect x="660" y="20" width="220" height="236" rx="12" fill="#141821" stroke="#2a3140"/>
     <text x="676" y="46" font-size="14" font-weight="800" fill="#e9ecf2">Seguimiento procesal</text>
@@ -199,7 +200,7 @@ footer{padding:40px 0 56px;color:var(--mut);font-size:14px}
 
 <section id="diccionario">
  <h2>Diccionario de datos</h2>
- <p class="mut">Tabla por tabla, con sus campos. Las tablas con borde punteado son de la fase 2. Las fechas se guardan como <code>AAAA-MM-DD</code> en hora local de Guadalajara.</p>
+ <p class="mut">Tabla por tabla, con sus campos. Las tablas con borde punteado son de la fase 2. Las fechas se guardan con números como <code>AAAA-MM-DD</code> (año-mes-día) en hora local de Guadalajara, y se muestran como día/mes/año. La cronología de cada expediente las reúne en columnas de año, mes y día.</p>
  <div id="dic"></div>
 </section>
 
@@ -208,10 +209,13 @@ footer{padding:40px 0 56px;color:var(--mut);font-size:14px}
  <ul class="rules">
   <li><b>Nada se borra.</b> Un asunto concluido queda con <code>activo = 0</code>; los usuarios se desactivan y los documentos se conservan. Así no se pierde el historial de un expediente.</li>
   <li><b>Los permisos se revisan en el servidor.</b> Cada consulta filtra por rol: el pasante solo ve los expedientes donde es <code>abogado_id</code> o <code>pasante_id</code>, y el cliente solo los de su <code>client_id</code>.</li>
+  <li><b>Cada quien entra con su usuario y contraseña.</b> El usuario es único y el correo es opcional, para que un cliente sin correo también tenga acceso.</li>
   <li><b>Las contraseñas no se guardan.</b> Solo su huella con scrypt y sal aleatoria. Las sesiones guardan la huella SHA-256 del token de la cookie, no el token.</li>
   <li><b>Todo queda en la bitácora.</b> Entradas, intentos fallidos, altas, cambios, revisiones de documentos y cada documento consultado.</li>
   <li><b>Los archivos se validan por su contenido.</b> Se aceptan PDF, JPG y PNG reales; el nombre en disco lo pone el servidor (<code>Documento - Cliente - fecha</code>), nunca el usuario.</li>
-  <li><b>Los cambios de estructura se aplican con migraciones numeradas.</b> Cada versión de la base de datos aplica sus cambios en orden y sin perder datos. Antes de cada migración se respalda <code>cja.db</code>.</li>
+  <li><b>Al cliente solo le llega lo mínimo.</b> Su portal no recibe la contraparte, las notas internas, las tareas ni el cómputo de caducidad.</li>
+  <li><b>Los cambios de estructura se aplican con migraciones numeradas.</b> La base va en la versión 2: acceso con usuario, datos mínimos del expediente y fechas por etapa. Antes de cada migración se respalda <code>cja.db</code> en <code>respaldo-antes-de-version-N.db</code>.</li>
+  <li><b>Hay pruebas automáticas.</b> <code>node --test</code> comprueba que un cliente no ve a otro, que el pasante solo ve lo asignado y que el expediente exige sus datos mínimos.</li>
  </ul>
 </section>
 </main>
@@ -224,7 +228,8 @@ const N='número',T='texto',F='fecha',B='sí / no',R=t=>'→ '+t;
 const D = [
  ['Expedientes','El centro de todo: quién es el cliente y qué asunto llevamos.',[
   ['clients',1,'Un registro por cliente, con su nombre completo. Es la "carpeta" del cliente.',[['id',N,'Clave'],['name',T,'Nombre completo'],['phone',T,'WhatsApp'],['email',T,'Correo'],['privacy_ok',B,'Firmó el aviso de privacidad y acepta avisos'],['created_at',F,'Fecha de alta']]],
-  ['cases',1,'Un registro por expediente o juicio. Un cliente puede tener varios.',[['id',N,'Clave'],['client_id',R('clients'),'Dueño del asunto'],['exp',T,'Número de expediente (o "Por asignar")'],['materia',T,'Civil, Mercantil o Familiar'],['via',T,'Tipo de juicio'],['juzgado',T,'Juzgado (fase 2: juzgado_id → juzgados)'],['contraparte',T,'Contraparte (fase 2: tabla partes)'],['abogado_id',R('users'),'Abogado responsable'],['pasante_id',R('users'),'Pasante asignado'],['etapa',N,'Etapa actual de la línea de tiempo (0 = primera)'],['ult_mov',F,'Último movimiento procesal: base de la caducidad'],['activo',B,'0 = concluido y archivado'],['created_at',F,'Fecha de alta']]],
+  ['cases',1,'Un registro por expediente o juicio. Un cliente puede tener varios. Los campos marcados como obligatorios son los datos mínimos: sin ellos no se guarda.',[['id',N,'Clave'],['client_id',R('clients'),'Dueño del asunto'],['materia',T,'Civil, Mercantil o Familiar · obligatorio'],['via',T,'Tipo de juicio · obligatorio'],['rol_cliente',T,'Actor, demandado, promovente o tercero · obligatorio'],['contraparte',T,'Nombre completo · obligatorio salvo promovente (fase 2: tabla partes)'],['fecha_inicio',F,'Presentación de la demanda o contratación · obligatorio'],['abogado_id',R('users'),'Abogado responsable · obligatorio'],['exp_numero',N,'Número del expediente · obligatorio si está radicado'],['exp_anio',N,'Año del expediente · obligatorio si está radicado'],['juzgado',T,'Juzgado · obligatorio si está radicado (fase 2: juzgado_id)'],['exp',T,'Número/año para mostrar, o "Por asignar"'],['pasante_id',R('users'),'Pasante asignado'],['etapa',N,'Etapa actual de la línea de tiempo (0 = primera)'],['ult_mov',F,'Último movimiento procesal: base de la caducidad'],['activo',B,'0 = concluido y archivado'],['created_at',F,'Fecha de alta']]],
+  ['case_stages',1,'Fecha en que empezó cada etapa del juicio. Alimenta la línea de tiempo y la cronología.',[['id',N,'Clave'],['case_id',R('cases'),'Expediente'],['etapa',N,'Número de etapa (0 = primera)'],['fecha',F,'Día en que inició'],['user_id',R('users'),'Quién la registró'],['created_at',F,'Momento del registro']]],
   ['juzgados',0,'Catálogo de juzgados para no escribirlos a mano y sacar reportes por juzgado.',[['id',N,'Clave'],['nombre',T,'Ej.: Juzgado 3° de lo Civil'],['materia',T,'Civil, Mercantil o Familiar'],['distrito',T,'Partido judicial o municipio'],['domicilio',T,'Dirección para la ruta'],['activo',B,'Sigue en funciones']]],
   ['partes',0,'Personas que intervienen en cada juicio. Alimenta la revisión de conflictos de intereses.',[['id',N,'Clave'],['case_id',R('cases'),'Expediente'],['nombre',T,'Nombre completo'],['rol',T,'Actor, demandado, tercero o abogado contrario'],['rfc_curp',T,'Opcional, para distinguir homónimos'],['notas',T,'Observaciones']]]
  ]],
@@ -252,7 +257,7 @@ const D = [
   ['pagos',0,'Pagos recibidos.',[['id',N,'Clave'],['honorario_id',R('honorarios'),'Acuerdo'],['parcialidad_id',R('parcialidades'),'Parcialidad que cubre, opcional'],['fecha',F,'Cuándo se pagó'],['monto',N,'Pesos'],['metodo',T,'Efectivo, transferencia o tarjeta'],['referencia',T,'Folio o comprobante'],['registrado_por',R('users'),'Quién lo registró']]]
  ]],
  ['Acceso y bitácora','Quién entra, qué puede ver y qué hizo.',[
-  ['users',1,'Cuentas de director, abogados, pasantes y clientes.',[['id',N,'Clave'],['email',T,'Correo de acceso, único'],['name',T,'Nombre'],['role',T,'director, abogado, pasante o cliente'],['client_id',R('clients'),'Solo en cuentas de cliente'],['pass_hash',T,'Huella scrypt de la contraseña'],['must_change',B,'Debe cambiar la contraseña temporal'],['active',B,'0 = cuenta desactivada'],['created_at',F,'Alta']]],
+  ['users',1,'Cuentas de director, abogados, pasantes y clientes. Se entra con usuario (o correo) y contraseña.',[['id',N,'Clave'],['username',T,'Usuario de acceso, único, sin espacios'],['email',T,'Correo, opcional y único'],['name',T,'Nombre'],['role',T,'director, abogado, pasante o cliente'],['client_id',R('clients'),'Solo en cuentas de cliente'],['pass_hash',T,'Huella scrypt de la contraseña'],['must_change',B,'Debe cambiar la contraseña temporal'],['active',B,'0 = cuenta desactivada'],['created_at',F,'Alta']]],
   ['sessions',1,'Sesiones abiertas (12 horas).',[['token_hash',T,'Huella SHA-256 del token de la cookie (clave)'],['user_id',R('users'),'Usuario'],['expires_at',N,'Vencimiento']]],
   ['audit',1,'Bitácora de entradas, cambios y documentos consultados.',[['id',N,'Clave'],['user_id',R('users'),'Quién'],['accion',T,'login, alta_cliente, ver_documento…'],['detalle',T,'Sobre qué'],['ip',T,'Desde dónde'],['created_at',F,'Cuándo']]]
  ]],

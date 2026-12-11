@@ -65,17 +65,77 @@ const DEFAULTS = { cad_civil: '180', cad_mercantil: '120', cad_familiar: '0', me
 
 const tempPass = () => crypto.randomBytes(9).toString('base64url');
 
+/* Migraciones numeradas: cada una corre una sola vez y en orden (PRAGMA user_version). */
+const MIGRATIONS = [
+ /* 1: estructura inicial del MVP */
+ db => db.exec(SCHEMA),
+ /* 2: acceso con nombre de usuario, correo opcional; datos mínimos del expediente; fechas de cada etapa */
+ db => {
+  db.exec(`CREATE TABLE users_new(
+   id INTEGER PRIMARY KEY, username TEXT NOT NULL UNIQUE COLLATE NOCASE, email TEXT UNIQUE COLLATE NOCASE, name TEXT NOT NULL,
+   role TEXT NOT NULL CHECK(role IN ('director','abogado','pasante','cliente')),
+   client_id INTEGER REFERENCES clients(id), pass_hash TEXT NOT NULL,
+   must_change INTEGER NOT NULL DEFAULT 1, active INTEGER NOT NULL DEFAULT 1,
+   created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),
+   CHECK((role = 'cliente') = (client_id IS NOT NULL)))`);
+  const taken = new Set(), ins = db.prepare('INSERT INTO users_new(id,username,email,name,role,client_id,pass_hash,must_change,active,created_at) VALUES(?,?,?,?,?,?,?,?,?,?)');
+  for (const u of db.prepare('SELECT * FROM users ORDER BY id').all()) {
+   let base = S.userSugg(String(u.email).split('@')[0]) || 'usuario', name = base, n = 2;
+   while (taken.has(name)) name = base + n++;
+   taken.add(name);
+   ins.run(u.id, name, u.email, u.name, u.role, u.client_id, u.pass_hash, u.must_change, u.active, u.created_at);
+  }
+  db.exec(`DROP TABLE users; ALTER TABLE users_new RENAME TO users;
+   ALTER TABLE cases ADD COLUMN exp_numero INTEGER;
+   ALTER TABLE cases ADD COLUMN exp_anio INTEGER;
+   ALTER TABLE cases ADD COLUMN fecha_inicio TEXT;
+   ALTER TABLE cases ADD COLUMN rol_cliente TEXT NOT NULL DEFAULT 'actor';
+   UPDATE cases SET exp_numero = CAST(substr(exp, 1, instr(exp, '/') - 1) AS INTEGER), exp_anio = CAST(substr(exp, instr(exp, '/') + 1) AS INTEGER)
+    WHERE exp GLOB '[0-9]*/[0-9][0-9][0-9][0-9]';
+   UPDATE cases SET fecha_inicio = substr(created_at, 1, 10) WHERE fecha_inicio IS NULL;
+   CREATE TABLE case_stages(
+    id INTEGER PRIMARY KEY, case_id INTEGER NOT NULL REFERENCES cases(id), etapa INTEGER NOT NULL, fecha TEXT NOT NULL,
+    user_id INTEGER REFERENCES users(id), created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')), UNIQUE(case_id, etapa));
+   CREATE INDEX IF NOT EXISTS ix_stages_case ON case_stages(case_id);`);
+ }
+];
+function migrate(db, dataDir) {
+ const v = db.prepare('PRAGMA user_version').get().user_version;
+ if (v >= MIGRATIONS.length) return;
+ /* Una base con tablas pero sin versión es la del MVP original: también se respalda antes de tocarla */
+ const existing = v > 0 || !!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='users'").get();
+ if (existing) {
+  let bk = path.join(dataDir, `respaldo-antes-de-version-${v + 1}.db`), n = 2;
+  while (fs.existsSync(bk)) bk = path.join(dataDir, `respaldo-antes-de-version-${v + 1} (${n++}).db`);
+  db.exec(`VACUUM INTO '${bk.replace(/'/g, "''")}'`); console.log(`Respaldo previo a la actualización: ${bk}`);
+ }
+ db.exec('PRAGMA foreign_keys=OFF');
+ try {
+  for (let i = v; i < MIGRATIONS.length; i++) {
+   db.exec('BEGIN');
+   try {
+    MIGRATIONS[i](db);
+    const bad = db.prepare('PRAGMA foreign_key_check').all();
+    if (bad.length) throw new Error('La migración dejó referencias rotas: ' + JSON.stringify(bad.slice(0, 3)));
+    db.exec(`PRAGMA user_version=${i + 1}`);
+    db.exec('COMMIT');
+   } catch (e) { db.exec('ROLLBACK'); throw e; }
+   if (existing) console.log(`Base de datos actualizada a la versión ${i + 1}.`);
+  }
+ } finally { db.exec('PRAGMA foreign_keys=ON'); }
+}
+
 function init(db, { demo, dataDir, hash }) {
- db.exec(SCHEMA);
+ migrate(db, dataDir);
  const setS = db.prepare('INSERT OR IGNORE INTO settings(k,v) VALUES(?,?)');
  for (const [k, v] of Object.entries(DEFAULTS)) setS.run(k, v);
 
  if (!db.prepare("SELECT 1 FROM users WHERE role='director'").get()) {
-  const email = process.env.DIRECTOR_EMAIL || 'director@cja.local';
+  const username = S.userSugg(process.env.DIRECTOR_USER || 'director'), email = process.env.DIRECTOR_EMAIL || null;
   const pass = tempPass();
-  db.prepare("INSERT INTO users(email,name,role,pass_hash,must_change) VALUES(?,?,?,?,1)").run(email, process.env.DIRECTOR_NAME || 'Director del despacho', 'director', hash(pass));
+  db.prepare("INSERT INTO users(username,email,name,role,pass_hash,must_change) VALUES(?,?,?,?,?,1)").run(username, email, process.env.DIRECTOR_NAME || 'Director del despacho', 'director', hash(pass));
   const f = path.join(dataDir, 'PRIMER-ACCESO.txt');
-  fs.writeFileSync(f, `Acceso inicial del director de CJA\nCorreo: ${email}\nContraseña temporal: ${pass}\n\nAl entrar se pedirá cambiarla. Borra este archivo después.\n`);
+  fs.writeFileSync(f, `Acceso inicial del director de CJA\nUsuario: ${username}\nContraseña temporal: ${pass}\n\nAl entrar se pedirá cambiarla. Borra este archivo después.\n`);
   console.log(`\nSe creó la cuenta del director. Los datos de acceso están en: ${f}\n`);
  }
  if (demo && !db.prepare('SELECT 1 FROM clients').get()) seedDemo(db, dataDir, hash);
@@ -85,16 +145,22 @@ function init(db, { demo, dataDir, hash }) {
 function seedDemo(db, dataDir, hash) {
  const T = S.hoy(), A = n => S.addD(T, n), B = n => S.addBiz(T, n, new Set());
  const creds = [];
- const user = (email, name, role, client_id = null) => {
-  const p = tempPass(); creds.push(`${role.padEnd(9)} ${email}  ${p}`);
-  return Number(db.prepare('INSERT INTO users(email,name,role,client_id,pass_hash,must_change) VALUES(?,?,?,?,?,0)').run(email, name, role, client_id, hash(p)).lastInsertRowid);
+ const user = (username, name, role, client_id = null, email = null) => {
+  const p = tempPass(); creds.push(`${role.padEnd(9)} ${username.padEnd(12)} ${p}`);
+  return Number(db.prepare('INSERT INTO users(username,email,name,role,client_id,pass_hash,must_change) VALUES(?,?,?,?,?,?,0)').run(username, email, name, role, client_id, hash(p)).lastInsertRowid);
  };
- const dr = user('daniela.rios@cja.local', 'Lic. Daniela Ríos', 'abogado');
- const mh = user('miguel.herrera@cja.local', 'Lic. Miguel Herrera', 'abogado');
- const sn = user('sofia.navarro@cja.local', 'Sofía Navarro', 'pasante');
- const dp = user('diego.paredes@cja.local', 'Diego Paredes', 'pasante');
+ const dr = user('drios', 'Lic. Daniela Ríos', 'abogado');
+ const mh = user('mherrera', 'Lic. Miguel Herrera', 'abogado');
+ const sn = user('snavarro', 'Sofía Navarro', 'pasante');
+ const dp = user('dparedes', 'Diego Paredes', 'pasante');
  const cl = (name, phone, email) => Number(db.prepare('INSERT INTO clients(name,phone,email,privacy_ok) VALUES(?,?,?,1)').run(name, phone, email).lastInsertRowid);
- const cs = (client_id, exp, materia, via, juzgado, contraparte, abogado_id, pasante_id, etapa, ult) => Number(db.prepare('INSERT INTO cases(client_id,exp,materia,via,juzgado,contraparte,abogado_id,pasante_id,etapa,ult_mov) VALUES(?,?,?,?,?,?,?,?,?,?)').run(client_id, exp, materia, via, juzgado, contraparte, abogado_id, pasante_id, etapa, ult).lastInsertRowid);
+ const st = db.prepare('INSERT INTO case_stages(case_id,etapa,fecha) VALUES(?,?,?)');
+ const cs = (client_id, exp, materia, via, juzgado, contraparte, abogado_id, pasante_id, etapa, ult, rol = 'actor') => {
+  const [n, y] = exp.split('/').map(Number), inicio = S.addD(ult, -40 * (etapa + 1));
+  const id = Number(db.prepare('INSERT INTO cases(client_id,exp,exp_numero,exp_anio,materia,via,juzgado,contraparte,rol_cliente,fecha_inicio,abogado_id,pasante_id,etapa,ult_mov) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)').run(client_id, exp, n, y, materia, via, juzgado, contraparte, rol, inicio, abogado_id, pasante_id, etapa, ult).lastInsertRowid);
+  for (let i = 0; i <= etapa; i++) st.run(id, i, i === etapa ? ult : S.addD(inicio, 40 * i));
+  return id;
+ };
  const mv = (case_id, fecha, tipo, texto, autor) => db.prepare('INSERT INTO movements(case_id,fecha,tipo,texto,autor_id) VALUES(?,?,?,?,?)').run(case_id, fecha, tipo, texto, autor);
  const ev = (case_id, fecha, hora, kind, texto, by) => db.prepare('INSERT INTO events(case_id,fecha,hora,kind,texto,creado_por) VALUES(?,?,?,?,?,?)').run(case_id, fecha, hora, kind, texto, by);
  const av = (client_id, case_id, texto, comentario, autor, estado = 'publicado') => db.prepare('INSERT INTO avisos(client_id,case_id,texto,comentario,autor_id,estado) VALUES(?,?,?,?,?,?)').run(client_id, case_id, texto, comentario, autor, estado);
@@ -105,7 +171,8 @@ function seedDemo(db, dataDir, hash) {
  const gomez = cl('Ana Patricia Gómez Torres', '33 5550 3378', 'ana.gomez@example.com');
  const ramirez = cl('Jorge Luis Ramírez Ochoa', '33 5550 4412', 'jl.ramirez@example.com');
  const villa = cl('Héctor Manuel Villa Cortés', '33 5550 7734', 'hector.villa@example.com');
- user('mf.lopez@example.com', 'María Fernanda López Ruiz', 'cliente', lopez);
+ user('mflopez', 'María Fernanda López Ruiz', 'cliente', lopez, 'mf.lopez@example.com');
+ user('agomez', 'Ana Patricia Gómez Torres', 'cliente', gomez);
 
  const c1 = cs(lopez, '1245/2025', 'Civil', 'Juicio civil ordinario, rescisión de arrendamiento', 'Juzgado 3° de lo Civil, Guadalajara', 'Óscar Benítez Lara', dr, sn, 4, A(-2));
  const c2 = cs(mendez, '876/2026', 'Mercantil', 'Juicio ejecutivo mercantil, cobro de pagaré', 'Juzgado 5° de lo Mercantil, Guadalajara', 'Raúl Esparza Quintero', mh, dp, 2, A(-8));

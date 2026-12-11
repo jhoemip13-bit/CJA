@@ -30,6 +30,19 @@ const NAV = [
  ['equipo', 'Equipo y accesos', 'lock', ['director']], ['ajustes', 'Ajustes', 'gear', ['director']], ['portal', 'Mi asunto', 'home', ['cliente']]
 ];
 
+const PERM = [
+ ['Ver clientes y expedientes', 1, 1, 'Solo asignados', 'Solo el suyo'],
+ ['Registrar gestiones y subir acuerdos', 1, 1, 'Solo asignados', 0],
+ ['Publicar avisos a clientes', 1, 1, 'Con aprobación', 0],
+ ['Dar de alta clientes y expedientes', 1, 1, 0, 0],
+ ['Editar expedientes y etapas', 1, 1, 0, 0],
+ ['Revisar documentos de clientes', 1, 1, 'Solo asignados', 0],
+ ['Subir sus documentos', 1, 1, 1, 'Solo los suyos'],
+ ['Dar acceso al portal a un cliente', 1, 1, 0, 0],
+ ['Crear cuentas del equipo y restablecer contraseñas', 1, 0, 0, 0],
+ ['Cambiar ajustes y ver la bitácora', 1, 0, 0, 0]
+];
+
 /* ---------- Servidor ---------- */
 async function api(url, { method = 'GET', body, form } = {}) {
  const o = { method, headers: { 'X-CJA': '1' }, credentials: 'same-origin' };
@@ -53,16 +66,23 @@ const initials = n => String(n).split(' ').filter(Boolean).slice(0, 2).map(x => 
 const val = id => ($('#' + id)?.value ?? '').trim();
 const chk = id => !!$('#' + id)?.checked;
 const opts = (list, sel) => list.map(([v, t]) => `<option value="${esc(v)}"${String(v) === String(sel ?? '') ? ' selected' : ''}>${esc(t)}</option>`).join('');
-const fDT = s => { const [d, h] = String(s).split(' '); return `${S.fS(d)}${h ? ' · ' + S.h12(h.slice(0, 5)) : ''}`; };
+const fDT = s => { const [d, h] = String(s).split(' '); return `${S.fN(d)}${h ? ' · ' + S.h12(h.slice(0, 5)) : ''}`; };
+const stageMap = st => Object.fromEntries((st || []).map(s => [s.etapa, s.fecha]));
+const radFields = (c = {}) => `<div class="row"><div class="f"><label for="xN">Número de expediente</label><input id="xN" type="number" inputmode="numeric" min="1" max="999999" value="${esc(c.exp_numero ?? '')}" placeholder="1245"></div><div class="f"><label for="xY">Año del expediente</label><input id="xY" type="number" inputmode="numeric" min="1990" max="${S.hoy().slice(0, 4)}" value="${esc(c.exp_anio ?? '')}" placeholder="${S.hoy().slice(0, 4)}"></div></div><label for="xJ">Juzgado</label><input id="xJ" type="text" value="${esc(c.juzgado && c.juzgado !== 'Por turnar' ? c.juzgado : '')}" placeholder="Juzgado 3° de lo Civil, Guadalajara">`;
+const caseMin = (c = {}) => `<label for="xR">El cliente es</label><select id="xR">${opts(Object.entries(S.ROLC), c.rol_cliente || 'actor')}</select>
+ <label for="xC">Contraparte (nombre completo)</label><input id="xC" type="text" autocomplete="off" value="${esc(c.contraparte || '')}"><div id="aK"></div>
+ <label for="xI">Fecha de inicio (presentación de la demanda o contratación)</label><input id="xI" type="date" max="${S.hoy()}" value="${esc(c.fecha_inicio || S.hoy())}">
+ <label class="chk"><input type="checkbox" id="xRad"${c.exp_numero ? ' checked' : ''}> Ya está radicado en un juzgado (tiene número de expediente)</label><div id="xRw"${c.exp_numero ? '' : ' hidden'}>${radFields(c)}</div>`;
+const caseBody = () => ({ rol_cliente: val('xR'), contraparte: val('xC'), fecha_inicio: val('xI'), radicado: chk('xRad'), exp_numero: val('xN'), exp_anio: val('xY'), juzgado: val('xJ') });
 function waLink(phone, text) { let d = String(phone || '').replace(/\D/g, ''); if (d.length === 10) d = '52' + d; return d.length >= 11 ? `https://wa.me/${d}?text=${encodeURIComponent(text)}` : null; }
 const avisoFull = a => a.texto + (a.comentario ? `\n\nComentario de tu abogado: ${a.comentario}` : '');
 function cadTxt(c) {
  if (!c.rule) return 'Sin cómputo de caducidad en esta materia.';
  return c.rest > 0 ? `Caducidad: faltan ${c.rest} días (límite ${S.fM(c.limite)}).` : `Caducidad: el plazo se cumplió el ${S.fM(c.limite)}. Revisar de inmediato.`;
 }
-function tl(materia, et, simple, big) {
- const E = S.ETAPAS[materia] || [];
- return `<div class="tl${big ? ' big' : ''}" role="list">${E.map((x, i) => `<div role="listitem" class="st ${i < et ? 'done' : i === et ? 'cur' : ''}"><span class="dot">${i < et ? '✓' : i + 1}</span>${esc(simple ? x[1] : x[0])}</div>`).join('')}</div>`;
+function tl(materia, et, simple, big, stages) {
+ const E = S.ETAPAS[materia] || [], f = stageMap(stages);
+ return `<div class="tl${big ? ' big' : ''}" role="list">${E.map((x, i) => `<div role="listitem" class="st ${i < et ? 'done' : i === et ? 'cur' : ''}"><span class="dot">${i < et ? '✓' : i + 1}</span>${esc(simple ? x[1] : x[0])}${f[i] && i <= et ? `<span class="sd">${S.fN(f[i])}</span>` : ''}</div>`).join('')}</div>`;
 }
 function evItem(e, withBtn = true) {
  const k = S.KIND[e.kind] || S.KIND.nota, d = S.D(e.fecha);
@@ -79,7 +99,7 @@ function loginView(msg) {
  $('#root').innerHTML = `<div class="login"><form class="lbox" id="loginF" novalidate>
  <div class="logo"><b>CJA</b><span>Control jurídico<br>del despacho</span></div>
  <h1>Inicia sesión</h1><p class="muted sm" style="margin:0">Para el equipo del despacho y para clientes.</p>
- <label for="le">Correo</label><input id="le" type="email" autocomplete="username" required>
+ <label for="le">Usuario o correo</label><input id="le" type="text" autocomplete="username" autocapitalize="none" spellcheck="false" required>
  <label for="lp">Contraseña</label><input id="lp" type="password" autocomplete="current-password" required>
  <p class="err" id="lerr">${esc(msg || '')}</p><button class="btn pri" type="submit">Entrar</button>
  <p class="muted sm" style="margin:14px 0 0">¿Olvidaste tu contraseña? Pídele al despacho que la restablezca.</p></form></div>`;
@@ -130,7 +150,7 @@ async function vPanel() {
  <div class="grid g2"><div class="card"><div class="row sp"><h2>Prioridades de seguimiento</h2><a class="lnk" href="#control">Ver todo</a></div>${d.prioridades.length ? d.prioridades.map(prioItem).join('') : '<p class="muted">Aún no hay expedientes.</p>'}</div>
  <div class="card"><div class="row sp"><h2>Próximos 7 días</h2><a class="lnk" href="#calendario">Calendario</a></div><div class="list">${d.eventos.length ? d.eventos.map(e => evItem(e)).join('') : '<p class="muted">Sin fechas próximas.</p>'}</div></div></div>
  <div class="grid g2" style="margin-top:18px"><div class="card"><h2>Documentos de clientes por revisar</h2><div class="list">${d.revision.length ? d.revision.map(x => `<div class="item"><div><a href="/api/documents/${x.id}/file" target="_blank" rel="noopener"><b>${esc(x.nombre)}</b></a><div class="muted sm">${esc(x.client)} · ${fDT(x.created_at)}</div></div><a class="btn sm" href="#cliente-${x.client_id}">Revisar</a></div>`).join('') : '<p class="muted">No hay documentos pendientes de revisión.</p>'}</div></div>
- <div class="card"><h2>Actividad reciente</h2><div class="list">${d.actividad.length ? d.actividad.map(a => `<div class="item"><div><a href="#cliente-${a.client_id}"><b>${esc(a.tipo)}</b> · ${esc(a.client)}</a><div class="muted sm">Exp. ${esc(a.exp)} · ${S.fS(a.fecha)} · ${esc(a.autor || '')}</div><div class="sm">${esc(a.texto.slice(0, 160))}${a.texto.length > 160 ? '…' : ''}</div></div></div>`).join('') : '<p class="muted">Sin actividad.</p>'}</div></div></div>`;
+ <div class="card"><h2>Actividad reciente</h2><div class="list">${d.actividad.length ? d.actividad.map(a => `<div class="item"><div><a href="#cliente-${a.client_id}"><b>${esc(a.tipo)}</b> · ${esc(a.client)}</a><div class="muted sm">Exp. ${esc(a.exp)} · ${S.fN(a.fecha)} · ${esc(a.autor || '')}</div><div class="sm">${esc(a.texto.slice(0, 160))}${a.texto.length > 160 ? '…' : ''}</div></div></div>`).join('') : '<p class="muted">Sin actividad.</p>'}</div></div></div>`;
 }
 
 async function vClientes() {
@@ -150,13 +170,13 @@ async function vCliente(id) {
  CASES = await api('/api/cases');
  const folders = {};
  d.documents.forEach(x => { (folders[x.carpeta] = folders[x.carpeta] || []).push(x); });
- const acc = d.accesos.length ? d.accesos.map(a => `<span class="pill ${a.active ? 'p0' : 'p3'}">Portal: ${esc(a.email)}${a.must_change ? ' (sin estrenar)' : ''}</span>`).join(' ') : '<span class="pill">Sin acceso al portal</span>';
+ const acc = d.accesos.length ? d.accesos.map(a => `<span class="pill ${a.active ? 'p0' : 'p3'}">Portal: usuario ${esc(a.username)}${a.must_change ? ' (sin estrenar)' : ''}</span>`).join(' ') : '<span class="pill">Sin acceso al portal</span>';
  return `<a class="lnk" href="#clientes">← Clientes</a>
  <div class="row sp" style="margin-top:10px"><div><h1>${esc(cl.name)}</h1><p class="sub" style="margin-bottom:10px">${esc(cl.phone || 'Sin teléfono')} · ${esc(cl.email || 'Sin correo')} · ${cl.privacy_ok ? 'Aviso de privacidad firmado' : '<span style="color:var(--yel)">Falta aviso de privacidad</span>'}</p><div class="row">${acc}</div></div>
  <div class="row">${d.cases.length ? `<button class="btn pri" data-act="gNew" data-id="${d.cases[0].id}">${ic('plus', 18)} Registrar gestión</button>` : ''}
  <button class="btn" data-act="upStaff" data-id="${cl.id}">${ic('up', 18)} Subir documento</button>
  <button class="btn" data-act="reqNew" data-id="${cl.id}">Pedir documento</button>
- ${can(...DIRABO) ? `<button class="btn" data-act="cliEdit" data-id="${cl.id}">Editar datos</button>${d.accesos.length ? '' : `<button class="btn" data-act="accNew" data-id="${cl.id}">Dar acceso al portal</button>`}` : ''}</div></div>
+ ${can(...DIRABO) ? `<button class="btn" data-act="caseNew" data-id="${cl.id}">${ic('plus', 18)} Otro expediente</button><button class="btn" data-act="cliEdit" data-id="${cl.id}">Editar datos</button>${d.accesos.length ? '' : `<button class="btn" data-act="accNew" data-id="${cl.id}">Dar acceso al portal</button>`}` : ''}</div></div>
  ${d.cases.map(c => caseBlock(c, cl)).join('')}
  <div class="card" style="margin-top:18px"><h2>Documentos</h2>
  ${d.requests.length ? `<div class="warn">Pendientes de que el cliente los suba: ${d.requests.map(r => `<b>${esc(r.nombre)}</b>${r.nota ? ` (${esc(r.nota)})` : ''}`).join(', ')}.</div>` : ''}
@@ -165,11 +185,16 @@ async function vCliente(id) {
 function caseBlock(c, cl) {
  const E = S.ETAPAS[c.materia], T = S.hoy();
  const prox = c.events.filter(e => e.fecha >= T && !e.hecho);
- return `<div class="card" style="margin-top:18px"><div class="row sp"><div><h2 style="margin-bottom:4px">Exp. ${esc(c.exp)} · ${c.materia}</h2><div class="muted sm">${esc(c.via)} · ${esc(c.juzgado)}</div><div class="muted sm">Contraparte: ${esc(c.contraparte || 'Sin registrar')} · Abogado: ${esc(c.abogado || 'Sin asignar')} · Pasante: ${esc(c.pasante || 'Sin asignar')}</div></div>
+ const faltan = [!c.exp_numero && 'número y año de expediente', (!c.juzgado || c.juzgado === 'Por turnar') && 'juzgado', !c.contraparte && c.rol_cliente !== 'promovente' && 'contraparte', !c.abogado_id && 'abogado responsable', !c.fecha_inicio && 'fecha de inicio'].filter(Boolean);
+ return `<div class="card" style="margin-top:18px"><div class="row sp"><div><h2 style="margin-bottom:4px">Exp. ${esc(c.exp)} · ${c.materia}</h2><div class="muted sm">${esc(c.via)} · ${esc(c.juzgado)}</div><div class="muted sm">Cliente: ${esc(S.ROLC[c.rol_cliente] || c.rol_cliente)} · Contraparte: ${esc(c.contraparte || 'Sin registrar')} · Inicio: ${c.fecha_inicio ? S.fN(c.fecha_inicio) : 'Sin fecha'}</div><div class="muted sm">Abogado: ${esc(c.abogado || 'Sin asignar')} · Pasante: ${esc(c.pasante || 'Sin asignar')}</div></div>
  <div class="row">${pill(c.lv)}${can(...DIRABO) ? `<button class="btn sm" data-act="caseEdit" data-id="${c.id}">Editar expediente</button>` : ''}<button class="btn sm" data-act="evNew" data-id="${c.id}">Agendar fecha</button></div></div>
- ${tl(c.materia, c.etapa)}
- <p class="muted sm" style="margin:4px 0 0">Etapa ${c.etapa + 1} de ${E.length}: ${esc(E[c.etapa][0])}. Último movimiento: ${S.fM(c.ult_mov)} (${c.sm} días). ${cadTxt(c)}</p>
- <div class="grid g2" style="margin-top:14px"><div><h3>Movimientos</h3><div class="list">${c.movs.length ? c.movs.map(m => `<div class="item"><div><b>${esc(m.tipo)}</b> <span class="muted sm">· ${S.fS(m.fecha)} · ${esc(m.autor || '')}</span><div class="sm" style="white-space:pre-wrap">${esc(m.texto)}</div>${m.document_id ? `<a class="lnk" href="/api/documents/${m.document_id}/file" target="_blank" rel="noopener">${ic('doc', 16)} ${esc(m.doc_nombre || 'Ver documento')}</a>` : ''}</div></div>`).join('') : '<p class="muted">Sin movimientos.</p>'}</div></div>
+ ${faltan.length ? `<div class="warn">Faltan datos mínimos del expediente: ${faltan.join(', ')}.</div>` : ''}
+ ${tl(c.materia, c.etapa, false, false, c.stages)}
+ <p class="muted sm" style="margin:4px 0 0">Etapa ${c.etapa + 1} de ${E.length}: ${esc(E[c.etapa][0])}. Último movimiento: ${S.fN(c.ult_mov)} (${c.sm} días). ${cadTxt(c)}</p>
+ <details class="fd" style="margin-top:12px"><summary>${ic('cal')} Cronología del expediente <span class="muted sm">(${c.crono.length} fechas)</span></summary>
+ <div class="scroll" style="margin-top:6px"><table class="tbl stack"><thead><tr><th>Año</th><th>Mes</th><th>Día</th><th>Tipo</th><th>Qué pasó</th></tr></thead><tbody>${c.crono.map(r => `<tr${r.fecha > T ? ' class="fut"' : ''}><td data-l="Año">${r.anio}</td><td data-l="Mes">${S.pad(r.mes)}</td><td data-l="Día">${S.pad(r.dia)}${r.hora ? ` <span class="muted">${S.h12(r.hora)}</span>` : ''}</td><td data-l="Tipo">${esc(r.tipo)}</td><td data-l="Qué pasó">${esc(r.texto.length > 180 ? r.texto.slice(0, 180) + '…' : r.texto)}</td></tr>`).join('')}</tbody></table></div>
+ <a class="btn sm" style="margin-top:10px" href="/api/cases/${c.id}/cronologia.csv">Descargar cronología (Excel, CSV)</a></details>
+ <div class="grid g2" style="margin-top:14px"><div><h3>Movimientos</h3><div class="list">${c.movs.length ? c.movs.map(m => `<div class="item"><div><b>${esc(m.tipo)}</b> <span class="muted sm">· ${S.fN(m.fecha)} · ${esc(m.autor || '')}</span><div class="sm" style="white-space:pre-wrap">${esc(m.texto)}</div>${m.document_id ? `<a class="lnk" href="/api/documents/${m.document_id}/file" target="_blank" rel="noopener">${ic('doc', 16)} ${esc(m.doc_nombre || 'Ver documento')}</a>` : ''}</div></div>`).join('') : '<p class="muted">Sin movimientos.</p>'}</div></div>
  <div><h3>Próximas fechas</h3><div class="list">${prox.length ? prox.map(e => evItem({ ...e, client: cl.name, client_id: cl.id, exp: c.exp })).join('') : '<p class="muted sm">Nada agendado.</p>'}</div>
  <h3>Avisos al cliente</h3><div class="list">${c.avisos.length ? c.avisos.slice(0, 5).map(a => `<div class="item"><div><span class="muted sm">${fDT(a.created_at)} · ${esc(a.autor || '')} · ${a.estado === 'pendiente' ? '<span style="color:var(--yel)">por aprobar</span>' : 'publicado'}</span><div class="bub">${esc(a.texto)}</div>${a.comentario ? `<div class="com">${esc(a.comentario)}</div>` : ''}</div></div>`).join('') : '<p class="muted sm">Sin avisos.</p>'}</div></div></div></div>`;
 }
@@ -199,7 +224,7 @@ function resumen(d, evs, cs, inh) {
  const hoy = evs.filter(e => e.fecha === d && !e.hecho), lim = S.addBiz(d, 5, inh);
  const prox = evs.filter(e => e.fecha > d && e.fecha <= lim && ['termino', 'caducidad', 'baja', 'audiencia'].includes(e.kind) && !e.hecho);
  const urg = cs.filter(c => c.lv === 3), line = e => `• ${e.hora ? S.h12(e.hora) + ' · ' : ''}${(S.KIND[e.kind] || S.KIND.nota)[0]} · ${e.client} (Exp. ${e.exp}): ${e.texto}`;
- return `*CJA · Agenda del ${S.fL(d)}*\n\nHoy:\n${hoy.length ? hoy.map(line).join('\n') : '• Sin pendientes agendados.'}\n\nPróximos términos y audiencias (5 días hábiles):\n${prox.length ? prox.map(e => `• ${S.fS(e.fecha)} · ${(S.KIND[e.kind] || S.KIND.nota)[0]} · ${e.client} (Exp. ${e.exp}): ${e.texto}`).join('\n') : '• Ninguno.'}\n\nExpedientes urgentes por falta de movimiento: ${urg.length}${urg.length ? '\n' + urg.map(c => `• ${c.client} (Exp. ${c.exp}): ${c.sm} días sin movimiento`).join('\n') : ''}`;
+ return `*CJA · Agenda del ${S.fL(d)}*\n\nHoy:\n${hoy.length ? hoy.map(line).join('\n') : '• Sin pendientes agendados.'}\n\nPróximos términos y audiencias (5 días hábiles):\n${prox.length ? prox.map(e => `• ${S.fN(e.fecha)} · ${(S.KIND[e.kind] || S.KIND.nota)[0]} · ${e.client} (Exp. ${e.exp}): ${e.texto}`).join('\n') : '• Ninguno.'}\n\nExpedientes urgentes por falta de movimiento: ${urg.length}${urg.length ? '\n' + urg.map(c => `• ${c.client} (Exp. ${c.exp}): ${c.sm} días sin movimiento`).join('\n') : ''}`;
 }
 
 async function vControl() {
@@ -210,7 +235,7 @@ async function vControl() {
  return `<h1>Control y caducidad</h1><p class="sub">Días sin movimiento procesal y cómputo de caducidad. Media desde ${CFG.media} días, alta desde ${CFG.alta}, urgente cuando faltan ${CFG.urg} días o menos para la caducidad.</p>
  <div class="row" style="margin-bottom:16px">${chip('all', `Todos (${cs.length})`)}${chip('3', `Urgente (${n(3)})`)}${chip('2', `Alta (${n(2)})`)}${chip('1', `Media (${n(1)})`)}${chip('0', `Al día (${n(0)})`)}</div>
  <div class="card scroll"><table class="tbl stack"><thead><tr><th>Cliente</th><th>Expediente</th><th>Etapa</th><th>Sin movimiento</th><th>Caducidad</th><th>Prioridad</th></tr></thead><tbody>
- ${list.map(c => `<tr class="click" data-act="goCli" data-id="${c.client_id}"><td data-l="Cliente"><b>${esc(c.client)}</b><br><span class="muted">${esc(c.abogado || 'Sin abogado')}</span></td><td data-l="Expediente">${esc(c.exp)}<br><span class="muted">${c.materia}</span></td><td data-l="Etapa">${esc(S.ETAPAS[c.materia][c.etapa][0])}</td><td data-l="Sin movimiento"><div class="mb"><i style="width:${c.rule ? Math.min(100, c.sm / c.rule * 100) : Math.min(100, c.sm / CFG.alta * 100)}%;background:${barC(c.lv)}"></i></div>${c.sm} días</td><td data-l="Caducidad">${c.rule ? (c.rest > 0 ? `${c.rest} días<br><span class="muted">${S.fS(c.limite)}</span>` : '<b style="color:var(--red)">Vencida</b>') : '<span class="muted">No aplica</span>'}</td><td data-l="Prioridad">${pill(c.lv)}</td></tr>`).join('') || '<tr><td colspan="6" class="muted">Nada en este filtro.</td></tr>'}
+ ${list.map(c => `<tr class="click" data-act="goCli" data-id="${c.client_id}"><td data-l="Cliente"><b>${esc(c.client)}</b><br><span class="muted">${esc(c.abogado || 'Sin abogado')}</span></td><td data-l="Expediente">${esc(c.exp)}<br><span class="muted">${c.materia}</span></td><td data-l="Etapa">${esc(S.ETAPAS[c.materia][c.etapa][0])}</td><td data-l="Sin movimiento"><div class="mb"><i style="width:${c.rule ? Math.min(100, c.sm / c.rule * 100) : Math.min(100, c.sm / CFG.alta * 100)}%;background:${barC(c.lv)}"></i></div>${c.sm} días</td><td data-l="Caducidad">${c.rule ? (c.rest > 0 ? `${c.rest} días<br><span class="muted">${S.fN(c.limite)}</span>` : '<b style="color:var(--red)">Vencida</b>') : '<span class="muted">No aplica</span>'}</td><td data-l="Prioridad">${pill(c.lv)}</td></tr>`).join('') || '<tr><td colspan="6" class="muted">Nada en este filtro.</td></tr>'}
  </tbody></table></div>`;
 }
 
@@ -230,10 +255,11 @@ async function vMens() {
 async function vEquipo() {
  const [us, log] = await Promise.all([api('/api/users'), api('/api/audit')]);
  return `<div class="row sp"><div><h1>Equipo y accesos</h1><p class="sub">Cada persona entra con su correo y contraseña. Lo que ve depende de su rol: el director ve todo; el abogado sus asuntos y los del despacho; el pasante solo los expedientes asignados; el cliente solo su asunto.</p></div><button class="btn pri" data-act="userNew">${ic('plus', 18)} Nueva cuenta</button></div>
- <div class="card scroll"><table class="tbl stack"><thead><tr><th>Nombre</th><th>Correo</th><th>Rol</th><th>Estado</th><th></th></tr></thead><tbody>
- ${us.map(u => `<tr><td data-l="Nombre"><b>${esc(u.name)}</b>${u.client ? `<br><span class="muted">${esc(u.client)}</span>` : ''}</td><td data-l="Correo">${esc(u.email)}</td><td data-l="Rol">${ROL[u.role]}</td><td data-l="Estado">${u.active ? (u.must_change ? '<span class="pill p1">Contraseña temporal</span>' : '<span class="pill p0">Activa</span>') : '<span class="pill p3">Desactivada</span>'}</td>
+ <div class="card scroll"><table class="tbl stack"><thead><tr><th>Nombre</th><th>Usuario</th><th>Rol</th><th>Estado</th><th></th></tr></thead><tbody>
+ ${us.map(u => `<tr><td data-l="Nombre"><b>${esc(u.name)}</b>${u.client ? `<br><span class="muted">${esc(u.client)}</span>` : ''}</td><td data-l="Usuario"><b>${esc(u.username)}</b>${u.email ? `<br><span class="muted">${esc(u.email)}</span>` : ''}</td><td data-l="Rol">${ROL[u.role]}</td><td data-l="Estado">${u.active ? (u.must_change ? '<span class="pill p1">Contraseña temporal</span>' : '<span class="pill p0">Activa</span>') : '<span class="pill p3">Desactivada</span>'}</td>
  <td data-l=""><div class="row"><button class="btn sm" data-act="userReset" data-id="${u.id}">Restablecer contraseña</button>${u.id !== ME.id ? `<button class="btn sm${u.active ? ' bad' : ''}" data-act="userAct" data-id="${u.id}" data-on="${u.active ? 0 : 1}">${u.active ? 'Desactivar' : 'Activar'}</button>` : ''}</div></td></tr>`).join('')}
  </tbody></table></div>
+ <div class="card" style="margin-top:18px"><h2>Qué puede hacer cada rol</h2><div class="scroll"><table class="tbl stack"><thead><tr><th>Permiso</th><th>Director</th><th>Abogado</th><th>Pasante</th><th>Cliente</th></tr></thead><tbody>${PERM.map(([p, ...v]) => `<tr><td data-l="Permiso">${p}</td>${v.map((x, i) => `<td data-l="${['Director', 'Abogado', 'Pasante', 'Cliente'][i]}">${x === 1 ? '<span class="pill p0">Sí</span>' : x === 0 ? '<span class="muted">No</span>' : `<span class="pill p1">${x}</span>`}</td>`).join('')}</tr>`).join('')}</tbody></table></div><p class="muted sm">El servidor revisa estos permisos en cada solicitud. Un cliente solo puede ver su propio asunto y sus documentos; nunca los de otro cliente.</p></div>
  <div class="card" style="margin-top:18px"><h2>Bitácora de accesos y cambios</h2><div class="scroll"><table class="tbl"><thead><tr><th>Fecha</th><th>Usuario</th><th>Acción</th><th>Detalle</th></tr></thead><tbody>${log.slice(0, 60).map(a => `<tr><td>${fDT(a.created_at)}</td><td>${esc(a.name || '—')}</td><td>${esc(a.accion.replace(/_/g, ' '))}</td><td class="muted">${esc(a.detalle)}</td></tr>`).join('')}</tbody></table></div></div>`;
 }
 
@@ -257,7 +283,7 @@ async function vPortal() {
  ${d.cases.map(c => {
   const E = S.ETAPAS[c.materia], pct = Math.round((c.etapa + 1) / E.length * 100);
   return `<div class="card" style="margin-bottom:18px"><h2 style="margin-bottom:2px">Tu ${S.TS[c.materia]}</h2><div class="muted sm">Expediente ${esc(c.exp)} · ${esc(c.juzgado)} · Te atiende ${esc(c.abogado || 'el despacho')}</div>
-  ${tl(c.materia, c.etapa, true, true)}
+  ${tl(c.materia, c.etapa, true, true, c.stages)}
   <div class="row sp"><b>Vas en la etapa ${c.etapa + 1} de ${E.length}: ${esc(E[c.etapa][1])}</b><span class="muted sm">${pct}% del camino</span></div><div class="bar lg"><i style="width:${pct}%;background:var(--acc)"></i></div>
   ${c.proximo ? `<div class="det" style="margin-top:14px"><span class="muted sm">Lo que sigue</span><b>${S.cap(S.fM(c.proximo.fecha))}${c.proximo.hora ? ', ' + S.h12(c.proximo.hora) : ''}: ${esc(S.SIMPLE[c.proximo.kind] || S.SIMPLE.nota)}</b></div>` : ''}
   <h3>Avances</h3><div class="list">${c.avisos.length ? c.avisos.map(a => `<div class="item"><div><span class="muted sm">${fDT(a.created_at)}${a.autor ? ' · ' + esc(a.autor) : ''}</span><div class="bub">${esc(a.texto)}</div>${a.comentario ? `<div class="com"><b>Comentario de tu abogado:</b> ${esc(a.comentario)}</div>` : ''}</div></div>`).join('') : '<p class="muted">Aún no hay avances publicados.</p>'}</div></div>`;
@@ -372,32 +398,40 @@ async function openAlta() {
  <label for="aN">Nombre completo</label><input id="aN" type="text" autocomplete="off">
  <div class="row"><div class="f"><label for="aP">WhatsApp</label><input id="aP" type="text" inputmode="tel" placeholder="33 1234 5678"></div><div class="f"><label for="aE">Correo</label><input id="aE" type="email"></div></div>
  <label for="aV">Tipo de juicio</label><select id="aV">${opts(S.TIPOS.map(t => [t[1], `${t[0]} · ${t[1]}`]))}</select>
- <div class="row"><div class="f"><label for="aX">Expediente (si ya tiene)</label><input id="aX" type="text" placeholder="Por asignar"></div><div class="f"><label for="aJ">Juzgado</label><input id="aJ" type="text" placeholder="Por turnar"></div></div>
- <label for="aC">Contraparte</label><input id="aC" type="text" autocomplete="off"><div id="aK"></div>
- <div class="row"><div class="f"><label for="aA">Abogado responsable</label><select id="aA">${opts(abos.map(t => [t.id, t.name]), ME.role === 'abogado' ? ME.id : '')}</select></div><div class="f"><label for="aS">Pasante</label><select id="aS">${opts([['', 'Sin asignar'], ...pas.map(t => [t.id, t.name])])}</select></div></div></div>
+ ${caseMin()}
+ <div class="row"><div class="f"><label for="xA">Abogado responsable</label><select id="xA">${opts([['', 'Elige'], ...abos.map(t => [t.id, t.name])], ME.role === 'abogado' ? ME.id : '')}</select></div><div class="f"><label for="xP">Pasante</label><select id="xP">${opts([['', 'Sin asignar'], ...pas.map(t => [t.id, t.name])])}</select></div></div></div>
  <div><label>Documentos que debe entregar (marca los que ya entregó)</label><div id="aD" class="det docs"></div>
  <label class="chk"><input type="checkbox" id="aPr"> Firmó el aviso de privacidad y acepta recibir avisos por WhatsApp y correo</label>
- <label class="chk"><input type="checkbox" id="aAc" checked> Crear su acceso al portal (requiere correo)</label></div></div>
+ <label class="chk"><input type="checkbox" id="aAc" checked> Crear su acceso al portal</label>
+ <div id="aUw"><label for="aU">Usuario para entrar al portal</label><input id="aU" type="text" autocapitalize="none" spellcheck="false" placeholder="Se sugiere al escribir el nombre"></div>
+ <p class="muted sm">Datos mínimos obligatorios: nombre, un medio de contacto, tipo de juicio, rol del cliente, contraparte, fecha de inicio y abogado. Si ya está radicado, también número, año y juzgado.</p></div></div>
  <p class="err" id="aErr"></p><div class="row end"><button class="btn" data-act="close">Cancelar</button><button class="btn pri" data-act="altaSave">Dar de alta</button></div>`, true);
  altaDocs();
 }
 function altaDocs() { $('#aD').innerHTML = (S.DOCS[val('aV')] || []).map((d, i) => `<label class="chk"><input type="checkbox" data-doc="${esc(d)}" id="aD${i}"> ${esc(d)}</label>`).join(''); }
 async function altaConf() {
- const n = val('aN'), c = val('aC'); if (!n && !c) { $('#aK').innerHTML = ''; return; }
+ const n = val('aN'), c = val('xC'); if (!n && !c) { $('#aK').innerHTML = ''; return; }
  const r = await api(`/api/conflicts?nombre=${encodeURIComponent(n)}&contraparte=${encodeURIComponent(c)}`);
  $('#aK').innerHTML = r.length ? r.map(x => `<div class="warn${x.grave ? ' bad' : ''}">${esc(x.texto)}</div>`).join('') : (c ? '<div class="okb">Sin conflictos de intereses detectados.</div>' : '');
 }
 async function saveAlta() {
  const docs = $$('#aD input[data-doc]').map(i => ({ nombre: i.dataset.doc, entregado: i.checked }));
- const r = await api('/api/clients', { method: 'POST', body: { name: val('aN'), phone: val('aP'), email: val('aE'), via: val('aV'), exp: val('aX'), juzgado: val('aJ'), contraparte: val('aC'), abogado_id: val('aA'), pasante_id: val('aS'), privacy_ok: chk('aPr'), crear_acceso: chk('aAc'), docs } });
+ const r = await api('/api/clients', { method: 'POST', body: { name: val('aN'), phone: val('aP'), email: val('aE'), via: val('aV'), ...caseBody(), abogado_id: val('xA'), pasante_id: val('xP'), privacy_ok: chk('aPr'), crear_acceso: chk('aAc'), username: val('aU'), docs } });
  location.hash = 'cliente-' + r.id;
- if (r.acceso) credModal('Alta lista', r.acceso.email, r.acceso.temp, 'el cliente'); else { close(); toast('Alta lista.'); }
+ if (r.acceso) credModal('Alta lista', r.acceso.username, r.acceso.temp, 'el cliente'); else { close(); toast('Alta lista.'); }
 }
-function credModal(t, email, temp, quien) {
+async function openCase(clientId) {
+ await loadTeam();
+ const abos = TEAM.filter(t => t.role !== 'pasante'), pas = TEAM.filter(t => t.role === 'pasante');
+ modal(`${head('Nuevo expediente')}<label for="aV">Tipo de juicio</label><select id="aV">${opts(S.TIPOS.map(t => [t[1], `${t[0]} · ${t[1]}`]))}</select>${caseMin()}
+ <div class="row"><div class="f"><label for="xA">Abogado responsable</label><select id="xA">${opts([['', 'Elige'], ...abos.map(t => [t.id, t.name])], ME.role === 'abogado' ? ME.id : '')}</select></div><div class="f"><label for="xP">Pasante</label><select id="xP">${opts([['', 'Sin asignar'], ...pas.map(t => [t.id, t.name])])}</select></div></div>
+ <p class="err"></p><div class="row end"><button class="btn" data-act="close">Cancelar</button><button class="btn pri" data-act="caseNewSave" data-id="${clientId}">Agregar expediente</button></div>`);
+}
+function credModal(t, username, temp, quien) {
  modal(`${head(t)}<p>Comparte estos datos con ${quien} por un medio seguro (en persona o llamada). Esta contraseña temporal solo se muestra ahora; al entrar se le pedirá crear una propia.</p>
- <label>Correo</label><div class="code">${esc(email)}</div><label>Contraseña temporal</label><div class="code" id="tmp">${esc(temp)}</div>
+ <label>Usuario</label><div class="code">${esc(username)}</div><label>Contraseña temporal</label><div class="code" id="tmp">${esc(temp)}</div>
  <div class="row end"><button class="btn" data-act="copyTmp">Copiar datos</button><button class="btn pri" data-act="close">Listo</button></div>`);
- credModal.txt = `Acceso a CJA\nCorreo: ${email}\nContraseña temporal: ${temp}`;
+ credModal.txt = `Acceso a CJA\nDirección: ${location.origin}\nUsuario: ${username}\nContraseña temporal: ${temp}`;
 }
 
 /* ---------- Acciones ---------- */
@@ -442,29 +476,30 @@ const ACT = {
  },
  cliSave: async el => { await api('/api/clients/' + el.dataset.id, { method: 'PATCH', body: { name: val('kN'), phone: val('kP'), email: val('kE'), privacy_ok: chk('kPr') } }); close(); toast('Datos guardados.'); go(); },
  caseEdit: async el => {
-  await loadTeam(); const c = (CASES.length ? CASES : await api('/api/cases')).find(x => x.id === +el.dataset.id);
-  modal(`${head('Editar expediente')}<div class="row"><div class="f"><label for="xE">Expediente</label><input id="xE" type="text" value="${esc(c.exp)}"></div><div class="f"><label for="xJ">Juzgado</label><input id="xJ" type="text" value="${esc(c.juzgado)}"></div></div>
-  <label for="xV">Vía o asunto</label><input id="xV" type="text" value="${esc(c.via)}"><label for="xC">Contraparte</label><input id="xC" type="text" value="${esc(c.contraparte)}">
-  <label for="xT">Etapa actual</label><select id="xT">${opts(S.ETAPAS[c.materia].map((x, i) => [i, `${i + 1}. ${x[0]}`]), c.etapa)}</select>
-  <div class="row"><div class="f"><label for="xA">Abogado</label><select id="xA">${opts([['', 'Sin asignar'], ...TEAM.filter(t => t.role !== 'pasante').map(t => [t.id, t.name])], c.abogado_id)}</select></div><div class="f"><label for="xP">Pasante</label><select id="xP">${opts([['', 'Sin asignar'], ...TEAM.filter(t => t.role === 'pasante').map(t => [t.id, t.name])], c.pasante_id)}</select></div></div>
+  await loadTeam(); CASES = await api('/api/cases'); const c = CASES.find(x => x.id === +el.dataset.id);
+  modal(`${head('Editar expediente')}<label for="xV">Vía o asunto</label><input id="xV" type="text" value="${esc(c.via)}">${caseMin(c)}
+  <div class="row"><div class="f"><label for="xT">Etapa actual</label><select id="xT">${opts(S.ETAPAS[c.materia].map((x, i) => [i, `${i + 1}. ${x[0]}`]), c.etapa)}</select></div><div class="f" id="xTw" hidden><label for="xTF">Fecha en que inició la etapa</label><input id="xTF" type="date" max="${S.hoy()}" value="${S.hoy()}"></div></div>
+  <div class="row"><div class="f"><label for="xA">Abogado responsable</label><select id="xA">${opts([['', 'Elige'], ...TEAM.filter(t => t.role !== 'pasante').map(t => [t.id, t.name])], c.abogado_id)}</select></div><div class="f"><label for="xP">Pasante</label><select id="xP">${opts([['', 'Sin asignar'], ...TEAM.filter(t => t.role === 'pasante').map(t => [t.id, t.name])], c.pasante_id)}</select></div></div>
   <label class="chk"><input type="checkbox" id="xX"> Asunto concluido (deja de aparecer en control y calendario)</label><p class="err"></p>
-  <div class="row end"><button class="btn" data-act="close">Cancelar</button><button class="btn pri" data-act="caseSave" data-id="${c.id}">Guardar</button></div>`);
+  <div class="row end"><button class="btn" data-act="close">Cancelar</button><button class="btn pri" data-act="caseSave" data-id="${c.id}" data-et="${c.etapa}">Guardar</button></div>`);
  },
- caseSave: async el => { await api('/api/cases/' + el.dataset.id, { method: 'PATCH', body: { exp: val('xE'), juzgado: val('xJ'), via: val('xV'), contraparte: val('xC'), etapa: val('xT'), abogado_id: val('xA'), pasante_id: val('xP'), activo: !chk('xX') } }); close(); toast('Expediente actualizado.'); go(); },
+ caseSave: async el => { await api('/api/cases/' + el.dataset.id, { method: 'PATCH', body: { via: val('xV'), ...caseBody(), etapa: val('xT'), etapa_fecha: val('xTF'), abogado_id: val('xA'), pasante_id: val('xP'), activo: !chk('xX') } }); close(); toast('Expediente actualizado.'); go(); },
+ caseNew: el => openCase(el.dataset.id),
+ caseNewSave: async el => { await api(`/api/clients/${el.dataset.id}/cases`, { method: 'POST', body: { via: val('aV'), ...caseBody(), abogado_id: val('xA'), pasante_id: val('xP') } }); close(); toast('Expediente agregado.'); go(); },
  accNew: async el => {
   const { client: c } = await api('/api/clients/' + el.dataset.id);
-  modal(`${head('Acceso al portal')}<p class="muted sm" style="margin-top:0">${esc(c.name)} podrá entrar a ver el avance de su asunto y subir documentos. Solo verá lo suyo.</p><label for="nE">Correo</label><input id="nE" type="email" value="${esc(c.email)}"><p class="err"></p><div class="row end"><button class="btn" data-act="close">Cancelar</button><button class="btn pri" data-act="accSave" data-id="${c.id}" data-n="${esc(c.name)}">Crear acceso</button></div>`);
+  modal(`${head('Acceso al portal')}<p class="muted sm" style="margin-top:0">${esc(c.name)} podrá entrar a ver el avance de su asunto y subir documentos. Solo verá lo suyo.</p><label for="nU">Usuario</label><input id="nU" type="text" autocapitalize="none" spellcheck="false" value="${esc(S.userSugg(c.name))}"><label for="nE">Correo (opcional)</label><input id="nE" type="email" value="${esc(c.email)}"><p class="err"></p><div class="row end"><button class="btn" data-act="close">Cancelar</button><button class="btn pri" data-act="accSave" data-id="${c.id}" data-n="${esc(c.name)}">Crear acceso</button></div>`);
  },
- accSave: async el => { const r = await api('/api/users', { method: 'POST', body: { role: 'cliente', client_id: el.dataset.id, name: el.dataset.n, email: val('nE') } }); credModal('Acceso creado', r.email, r.temp, 'el cliente'); go(); },
+ accSave: async el => { const r = await api('/api/users', { method: 'POST', body: { role: 'cliente', client_id: el.dataset.id, name: el.dataset.n, username: val('nU'), email: val('nE') } }); credModal('Acceso creado', r.username, r.temp, 'el cliente'); go(); },
  userNew: async () => {
   const cl = await api('/api/clients');
   modal(`${head('Nueva cuenta')}<label for="uR">Rol</label><select id="uR">${opts([['abogado', 'Abogado'], ['pasante', 'Pasante'], ['director', 'Director'], ['cliente', 'Cliente']])}</select>
   <div id="uCw" hidden><label for="uCl">Cliente</label><select id="uCl">${opts(cl.map(c => [c.id, c.name]))}</select></div>
-  <label for="uNm">Nombre</label><input id="uNm" type="text"><label for="uEm">Correo</label><input id="uEm" type="email"><p class="err"></p>
+  <label for="uNm">Nombre</label><input id="uNm" type="text"><label for="uUs">Usuario</label><input id="uUs" type="text" autocapitalize="none" spellcheck="false" placeholder="Se sugiere al escribir el nombre"><label for="uEm">Correo (opcional)</label><input id="uEm" type="email"><p class="err"></p>
   <div class="row end"><button class="btn" data-act="close">Cancelar</button><button class="btn pri" data-act="userSave">Crear cuenta</button></div>`);
  },
- userSave: async () => { const r = await api('/api/users', { method: 'POST', body: { role: val('uR'), client_id: val('uCl'), name: val('uNm'), email: val('uEm') } }); credModal('Cuenta creada', r.email, r.temp, 'la persona'); TEAM = []; go(); },
- userReset: async el => { const r = await api(`/api/users/${el.dataset.id}/reset`, { method: 'POST' }); credModal('Contraseña restablecida', r.email, r.temp, 'la persona'); go(); },
+ userSave: async () => { const r = await api('/api/users', { method: 'POST', body: { role: val('uR'), client_id: val('uCl'), name: val('uNm'), username: val('uUs'), email: val('uEm') } }); credModal('Cuenta creada', r.username, r.temp, 'la persona'); TEAM = []; go(); },
+ userReset: async el => { const r = await api(`/api/users/${el.dataset.id}/reset`, { method: 'POST' }); credModal('Contraseña restablecida', r.username, r.temp, 'la persona'); go(); },
  userAct: async el => { await api(`/api/users/${el.dataset.id}/active`, { method: 'POST', body: { active: el.dataset.on === '1' } }); TEAM = []; go(); },
  cfgSave: async () => { CFG = await api('/api/settings', { method: 'PUT', body: { cad_civil: val('sCc'), cad_mercantil: val('sCm'), cad_familiar: val('sCf'), media: val('sMe'), alta: val('sAl'), urg: val('sUr'), min_lado: val('sMl'), inhabiles: $('#sIn').value, whatsapp: val('sWa') } }); MINL = CFG.min_lado; toast('Ajustes guardados.'); go(); }
 };
@@ -497,7 +532,7 @@ document.addEventListener('submit', async e => {
  e.preventDefault();
  if (e.target.id === 'loginF') {
   const err = $('#lerr'), b = e.target.querySelector('button[type=submit]'); err.textContent = ''; b.disabled = true;
-  try { ME = await api('/api/login', { method: 'POST', body: { email: val('le'), password: $('#lp').value } }); await boot(); }
+  try { ME = await api('/api/login', { method: 'POST', body: { usuario: val('le'), password: $('#lp').value } }); await boot(); }
   catch (x) { err.textContent = x.message; $('#lp').value = ''; $('#lp').focus(); } finally { b.disabled = false; }
  }
  if (e.target.id === 'pwF') {
@@ -507,6 +542,9 @@ document.addEventListener('submit', async e => {
 });
 document.addEventListener('input', e => {
  const id = e.target.id;
+ if (id === 'aN' && $('#aU') && !$('#aU').dataset.t) $('#aU').value = S.userSugg(e.target.value);
+ if (id === 'uNm' && $('#uUs') && !$('#uUs').dataset.t) $('#uUs').value = S.userSugg(e.target.value);
+ if (id === 'aU' || id === 'uUs') e.target.dataset.t = '1';
  if (['gX'].includes(id)) anaG();
  else if (['gEF', 'gEH', 'gEK', 'gET', 'gMT'].includes(id)) gTouched.add(id);
  else if (id === 'cq') { const q = S.norm(e.target.value.trim()); $$('#cl [data-n]').forEach(c => { c.hidden = !!q && !c.dataset.n.includes(q); }); }
@@ -518,7 +556,10 @@ document.addEventListener('change', e => {
  else if (id === 'uF') upFile();
  else if (id === 'uK') upState();
  else if (id === 'aV') altaDocs();
- else if (id === 'aN' || id === 'aC') altaConf().catch(() => {});
+ else if ((id === 'aN' || id === 'xC') && $('#aN')) altaConf().catch(() => {});
+ else if (id === 'xRad') $('#xRw').hidden = !e.target.checked;
+ else if (id === 'aAc') $('#aUw').hidden = !e.target.checked;
+ else if (id === 'xT') { const b = $('[data-act=caseSave]'); $('#xTw').hidden = !b || e.target.value === b.dataset.et; }
  else if (id === 'uR') $('#uCw').hidden = e.target.value !== 'cliente';
 });
 document.addEventListener('keydown', e => { if (e.key === 'Escape' && $('#ov.on')) close(); });

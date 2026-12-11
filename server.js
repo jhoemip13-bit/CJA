@@ -47,7 +47,7 @@ function getUser(req) {
  const m = /(?:^|;\s*)cja=([^;]+)/.exec(req.headers.cookie || ''); if (!m) return null;
  const tok = sha(m[1]), s = q1('SELECT * FROM sessions WHERE token_hash=?', tok);
  if (!s || s.expires_at < Date.now()) { if (s) run('DELETE FROM sessions WHERE token_hash=?', tok); return null; }
- const u = q1('SELECT id,email,name,role,client_id,must_change,active FROM users WHERE id=?', s.user_id);
+ const u = q1('SELECT id,username,email,name,role,client_id,must_change,active FROM users WHERE id=?', s.user_id);
  if (!u || !u.active) return null;
  u.tok = tok; return u;
 }
@@ -162,18 +162,30 @@ const folderFor = tipo => tipo === 'Acuerdo escaneado' ? 'Acuerdos' : tipo === '
 /* ---------- Rutas ---------- */
 const R = [];
 const route = (m, p, roles, fn) => R.push({ m, re: new RegExp('^' + p.replace(/:(\w+)/g, '(?<$1>\\d+)') + '$'), roles, fn });
-const pub = u => ({ id: u.id, email: u.email, name: u.name, role: u.role, client_id: u.client_id, must_change: !!u.must_change });
+const pub = u => ({ id: u.id, username: u.username, email: u.email, name: u.name, role: u.role, client_id: u.client_id, must_change: !!u.must_change });
+const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+function uniqUser(base) {
+ let b = S.validUser(base) ? base.toLowerCase() : (S.validUser('u' + base) ? 'u' + base.toLowerCase() : 'usuario'), u = b, n = 2;
+ while (q1('SELECT 1 FROM users WHERE username=?', u)) u = b + n++;
+ return u;
+}
+function checkUserFields(username, email) {
+ if (!S.validUser(username)) throw new E(400, 'El usuario debe tener de 3 a 40 letras sin acentos, números, punto, guion o guion bajo, sin espacios.');
+ if (q1('SELECT 1 FROM users WHERE username=?', username)) throw new E(409, `El usuario “${username}” ya existe. Elige otro.`);
+ if (email && !EMAIL.test(email)) throw new E(400, 'El correo no es válido.');
+ if (email && q1('SELECT 1 FROM users WHERE email=?', email)) throw new E(409, 'Ya existe una cuenta con ese correo.');
+}
 
 route('POST', '/api/login', null, async c => {
- const b = await json(c.req), email = str(b.email, 120).toLowerCase(), key = email + '|' + c.ip, f = fails.get(key);
+ const b = await json(c.req), ident = str(b.usuario ?? b.email, 120).toLowerCase(), key = ident + '|' + c.ip, f = fails.get(key);
  if (f && f.until > Date.now()) throw new E(429, 'Demasiados intentos. Espera 15 minutos y vuelve a intentar.');
- const u = q1('SELECT * FROM users WHERE email=? AND active=1', email);
+ const u = ident ? q1('SELECT * FROM users WHERE (username=? OR email=?) AND active=1', ident, ident) : null;
  const ok = u ? checkPass(String(b.password || ''), u.pass_hash) : (checkPass('x', DUMMY), false);
  if (!ok) {
   const n = (f && f.until <= Date.now() && f.n >= 5 ? 0 : f?.n || 0) + 1;
   fails.set(key, { n, until: n >= 5 ? Date.now() + 15 * 60e3 : 0 });
-  audit(u?.id, 'login_fallido', email, c.ip);
-  throw new E(401, 'Correo o contraseña incorrectos.');
+  audit(u?.id, 'login_fallido', ident, c.ip);
+  throw new E(401, 'Usuario o contraseña incorrectos.');
  }
  fails.delete(key); run('DELETE FROM sessions WHERE expires_at<?', Date.now());
  newSession(c.res, u.id); audit(u.id, 'login', '', c.ip);
@@ -194,27 +206,26 @@ route('POST', '/api/password', ALL, async c => {
 
 /* Usuarios: el director administra todo; el abogado puede dar acceso a clientes. */
 route('GET', '/api/team', STAFF, () => q("SELECT id,name,role FROM users WHERE active=1 AND role<>'cliente' ORDER BY role,name"));
-route('GET', '/api/users', ['director'], () => q('SELECT u.id,u.email,u.name,u.role,u.client_id,u.active,u.must_change,u.created_at,cl.name AS client FROM users u LEFT JOIN clients cl ON cl.id=u.client_id ORDER BY u.role,u.name'));
+route('GET', '/api/users', ['director'], () => q('SELECT u.id,u.username,u.email,u.name,u.role,u.client_id,u.active,u.must_change,u.created_at,cl.name AS client FROM users u LEFT JOIN clients cl ON cl.id=u.client_id ORDER BY u.role,u.name'));
 route('POST', '/api/users', DIRABO, async c => {
- const b = await json(c.req), role = str(b.role, 20), email = str(b.email, 120).toLowerCase(), name = str(b.name, 120);
+ const b = await json(c.req), role = str(b.role, 20), username = str(b.username, 40).toLowerCase(), email = str(b.email, 120).toLowerCase() || null, name = str(b.name, 120);
  if (!ALL.includes(role)) throw new E(400, 'Rol inválido.');
  if (c.u.role !== 'director' && role !== 'cliente') throw new E(403, 'Solo el director puede crear cuentas del equipo.');
- if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new E(400, 'Escribe un correo válido.');
  if (!name) throw new E(400, 'Escribe el nombre.');
+ checkUserFields(username, email);
  const client_id = role === 'cliente' ? int(b.client_id) : null;
  if (role === 'cliente' && !q1('SELECT 1 FROM clients WHERE id=?', client_id)) throw new E(400, 'Elige el cliente.');
- if (q1('SELECT 1 FROM users WHERE email=?', email)) throw new E(409, 'Ya existe una cuenta con ese correo.');
  const temp = tempPass();
- const id = Number(run('INSERT INTO users(email,name,role,client_id,pass_hash,must_change) VALUES(?,?,?,?,?,1)', email, name, role, client_id, hashPass(temp)).lastInsertRowid);
- audit(c.u.id, 'crear_usuario', `${role} ${email}`, c.ip);
- return { id, email, temp };
+ const id = Number(run('INSERT INTO users(username,email,name,role,client_id,pass_hash,must_change) VALUES(?,?,?,?,?,?,1)', username, email, name, role, client_id, hashPass(temp)).lastInsertRowid);
+ audit(c.u.id, 'crear_usuario', `${role} ${username}`, c.ip);
+ return { id, username, temp };
 });
 route('POST', '/api/users/:id/reset', ['director'], c => {
  const id = +c.params.id, u = q1('SELECT * FROM users WHERE id=?', id); if (!u) throw new E(404, 'Usuario no encontrado.');
  const temp = tempPass();
  run('UPDATE users SET pass_hash=?, must_change=1 WHERE id=?', hashPass(temp), id); run('DELETE FROM sessions WHERE user_id=?', id);
- audit(c.u.id, 'restablecer_contraseña', u.email, c.ip);
- return { email: u.email, temp };
+ audit(c.u.id, 'restablecer_contraseña', u.username, c.ip);
+ return { username: u.username, temp };
 });
 route('POST', '/api/users/:id/active', ['director'], async c => {
  const id = +c.params.id, b = await json(c.req);
@@ -240,22 +251,59 @@ route('GET', '/api/conflicts', DIRABO, c => {
  if (n) cs.forEach(x => { if (m(n, x.contraparte)) out.push({ grave: 1, texto: `Posible conflicto de intereses: esta persona es contraparte de ${x.client} en el Exp. ${x.exp}.` }); });
  return out;
 });
+/* Datos mínimos de un expediente. Sin radicar: basta tipo, rol del cliente, contraparte, fecha de inicio y abogado.
+   Radicado: además número y año del expediente y juzgado. */
+function caseData(b, cur) {
+ const v = k => b[k] === undefined ? (cur ? cur[k] : undefined) : b[k], T = S.hoy(), out = {};
+ const radicado = b.radicado === undefined ? !!(cur && cur.exp_numero) : !!b.radicado;
+ out.rol_cliente = String(v('rol_cliente') || 'actor');
+ if (!S.ROLC[out.rol_cliente]) throw new E(400, 'Indica si el cliente es actor, demandado, promovente o tercero.');
+ out.contraparte = str(v('contraparte'), 160);
+ if (out.rol_cliente !== 'promovente' && !out.contraparte) throw new E(400, 'Escribe el nombre completo de la contraparte.');
+ out.fecha_inicio = str(v('fecha_inicio'), 10);
+ if (!S.validDate(out.fecha_inicio)) throw new E(400, 'Escribe la fecha de inicio del asunto con día, mes y año.');
+ if (out.fecha_inicio > T) throw new E(400, 'La fecha de inicio no puede ser posterior a hoy.');
+ out.abogado_id = int(v('abogado_id'));
+ if (!out.abogado_id || !q1("SELECT 1 FROM users WHERE id=? AND role IN ('director','abogado') AND active=1", out.abogado_id)) throw new E(400, 'Elige el abogado responsable.');
+ out.pasante_id = int(v('pasante_id'));
+ if (out.pasante_id && !q1("SELECT 1 FROM users WHERE id=? AND role='pasante' AND active=1", out.pasante_id)) throw new E(400, 'El pasante elegido no es válido.');
+ if (radicado) {
+  const y = +T.slice(0, 4);
+  out.exp_numero = int(v('exp_numero')); out.exp_anio = int(v('exp_anio'));
+  if (!out.exp_numero || out.exp_numero < 1 || out.exp_numero > 999999) throw new E(400, 'Escribe el número del expediente (solo números).');
+  if (!out.exp_anio || out.exp_anio < 1990 || out.exp_anio > y) throw new E(400, `El año del expediente debe estar entre 1990 y ${y}.`);
+  out.juzgado = str(v('juzgado'), 160);
+  if (!out.juzgado || out.juzgado === 'Por turnar') throw new E(400, 'Escribe el juzgado donde está radicado.');
+  out.exp = `${out.exp_numero}/${out.exp_anio}`;
+  const dup = q1('SELECT 1 FROM cases WHERE exp_numero=? AND exp_anio=? AND juzgado=? AND activo=1 AND id<>?', out.exp_numero, out.exp_anio, out.juzgado, cur?.id ?? 0);
+  if (dup) throw new E(409, `Ya existe el expediente ${out.exp} en ${out.juzgado}.`);
+ } else { out.exp_numero = null; out.exp_anio = null; out.exp = 'Por asignar'; out.juzgado = 'Por turnar'; }
+ return out;
+}
+function insertCase(client_id, tipo, d, uid) {
+ const cid = Number(run('INSERT INTO cases(client_id,materia,via,exp,exp_numero,exp_anio,juzgado,contraparte,rol_cliente,fecha_inicio,abogado_id,pasante_id,etapa,ult_mov) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,0,?)',
+  client_id, tipo[0], tipo[1], d.exp, d.exp_numero, d.exp_anio, d.juzgado, d.contraparte, d.rol_cliente, d.fecha_inicio, d.abogado_id, d.pasante_id, d.fecha_inicio).lastInsertRowid);
+ run('INSERT INTO case_stages(case_id,etapa,fecha,user_id) VALUES(?,0,?,?)', cid, d.fecha_inicio, uid);
+ return cid;
+}
 route('POST', '/api/clients', DIRABO, async c => {
  const b = await json(c.req), name = str(b.name, 120), tipo = S.TIPOS.find(t => t[1] === b.via);
  if (name.split(/\s+/).length < 2) throw new E(400, 'Escribe el nombre completo del cliente.');
  if (!tipo) throw new E(400, 'Elige el tipo de juicio.');
- const email = str(b.email, 120).toLowerCase();
- if (b.crear_acceso && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new E(400, 'Para crear su acceso al portal escribe un correo válido.');
- if (b.crear_acceso && q1('SELECT 1 FROM users WHERE email=?', email)) throw new E(409, 'Ya existe una cuenta con ese correo.');
- const abo = int(b.abogado_id), pas = int(b.pasante_id);
+ const email = str(b.email, 120).toLowerCase(), phone = str(b.phone, 40);
+ if (email && !EMAIL.test(email)) throw new E(400, 'El correo del cliente no es válido.');
+ if (!phone && !email) throw new E(400, 'Escribe al menos un medio de contacto: WhatsApp o correo.');
+ const d = caseData(b, null);
+ let username = null;
+ if (b.crear_acceso) { username = str(b.username, 40).toLowerCase() || uniqUser(S.userSugg(name)); checkUserFields(username, null); }
  return tx(() => {
-  const id = Number(run('INSERT INTO clients(name,phone,email,privacy_ok) VALUES(?,?,?,?)', name, str(b.phone, 40), email, b.privacy_ok ? 1 : 0).lastInsertRowid);
-  const cid = Number(run('INSERT INTO cases(client_id,materia,via,contraparte,abogado_id,pasante_id,ult_mov,exp,juzgado) VALUES(?,?,?,?,?,?,?,?,?)', id, tipo[0], tipo[1], str(b.contraparte, 120), abo, pas, S.hoy(), str(b.exp, 40) || 'Por asignar', str(b.juzgado, 120) || 'Por turnar').lastInsertRowid);
+  const id = Number(run('INSERT INTO clients(name,phone,email,privacy_ok) VALUES(?,?,?,?)', name, phone, email, b.privacy_ok ? 1 : 0).lastInsertRowid);
+  const cid = insertCase(id, tipo, d, c.u.id);
   const docs = Array.isArray(b.docs) ? b.docs : [];
   for (const d of docs) if (!d.entregado && str(d.nombre)) run('INSERT INTO doc_requests(client_id,case_id,nombre) VALUES(?,?,?)', id, cid, str(d.nombre, 120));
   run('INSERT INTO movements(case_id,fecha,tipo,texto,autor_id) VALUES(?,?,?,?,?)', cid, S.hoy(), 'Alta de cliente', `Alta para ${tipo[1].toLowerCase()}. Documentos pendientes: ${docs.filter(d => !d.entregado).length}.`, c.u.id);
   let acceso = null;
-  if (b.crear_acceso) { const temp = tempPass(); run("INSERT INTO users(email,name,role,client_id,pass_hash,must_change) VALUES(?,?,'cliente',?,?,1)", email, name, id, hashPass(temp)); acceso = { email, temp }; }
+  if (username) { const temp = tempPass(); run("INSERT INTO users(username,email,name,role,client_id,pass_hash,must_change) VALUES(?,?,?,'cliente',?,?,1)", username, null, name, id, hashPass(temp)); acceso = { username, temp }; }
   if (b.privacy_ok) run('INSERT INTO avisos(client_id,case_id,texto,autor_id) VALUES(?,?,?,?)', id, cid, `Hola ${name.split(' ')[0]}, te damos la bienvenida a CJA. Aquí verás cada avance de tu asunto, en palabras sencillas.`, c.u.id);
   audit(c.u.id, 'alta_cliente', name, c.ip);
   return { id, case_id: cid, acceso };
@@ -268,13 +316,43 @@ route('GET', '/api/clients/:id', STAFF, c => {
   x.movs = q('SELECT m.*, u.name AS autor, d.nombre AS doc_nombre FROM movements m LEFT JOIN users u ON u.id=m.autor_id LEFT JOIN documents d ON d.id=m.document_id WHERE m.case_id=? ORDER BY m.fecha DESC, m.id DESC LIMIT 60', x.id);
   x.events = q('SELECT * FROM events WHERE case_id=? AND fecha>=? ORDER BY fecha,hora', x.id, S.addD(S.hoy(), -30));
   x.avisos = q('SELECT a.*, u.name AS autor FROM avisos a LEFT JOIN users u ON u.id=a.autor_id WHERE a.case_id=? ORDER BY a.id DESC LIMIT 30', x.id);
+  x.stages = q('SELECT etapa,fecha FROM case_stages WHERE case_id=? ORDER BY etapa', x.id);
+  x.crono = crono(x);
  }
  return {
   client, cases,
   documents: q('SELECT d.id,d.nombre,d.carpeta,d.mime,d.size,d.estado,d.motivo,d.created_at,d.case_id,u.name AS subido_por,u.role AS subido_rol FROM documents d LEFT JOIN users u ON u.id=d.subido_por WHERE d.client_id=? ORDER BY d.carpeta,d.created_at DESC', id),
   requests: q("SELECT * FROM doc_requests WHERE client_id=? AND estado='pendiente' ORDER BY id", id),
-  accesos: c.u.role === 'cliente' ? [] : q("SELECT id,email,active,must_change FROM users WHERE client_id=? AND role='cliente'", id)
+  accesos: q("SELECT id,username,email,active,must_change FROM users WHERE client_id=? AND role='cliente'", id)
  };
+});
+/* Cronología: todas las fechas del expediente en un solo listado, con año, mes y día como números */
+function crono(x) {
+ const E2 = S.ETAPAS[x.materia] || [], rows = [];
+ const add = (fecha, tipo, texto, hora = '') => { if (S.validDate(fecha)) { const [anio, mes, dia] = fecha.split('-').map(Number); rows.push({ fecha, anio, mes, dia, hora, tipo, texto }); } };
+ add(x.fecha_inicio, 'Inicio', `Inicio del asunto (${S.ROLC[x.rol_cliente] || x.rol_cliente})`);
+ for (const s of q('SELECT etapa,fecha FROM case_stages WHERE case_id=?', x.id)) if (E2[s.etapa] && s.etapa > 0) add(s.fecha, 'Etapa', `Inicia etapa ${s.etapa + 1}: ${E2[s.etapa][0]}`);
+ for (const m of q('SELECT fecha,tipo,texto FROM movements WHERE case_id=?', x.id)) add(m.fecha, m.tipo, m.texto);
+ for (const e of q('SELECT fecha,hora,kind,texto,hecho FROM events WHERE case_id=?', x.id)) add(e.fecha, (S.KIND[e.kind] || S.KIND.nota)[0], e.texto + (e.hecho ? ' (hecho)' : ''), e.hora);
+ if (x.limite) add(x.limite, 'Caducidad', 'Límite de caducidad si no hay promoción');
+ return rows.sort((a, b) => (a.fecha + a.hora).localeCompare(b.fecha + b.hora));
+}
+route('GET', '/api/cases/:id/cronologia.csv', STAFF, c => {
+ const x = caseFor(c.u, +c.params.id), cell = v => { const s = String(v ?? ''); return /[",\n;]/.test(s) || /^[=+\-@]/.test(s) ? `"${(/^[=+\-@]/.test(s) ? "'" : '') + s.replace(/"/g, '""')}"` : s; };
+ const csv = '﻿Año,Mes,Día,Hora,Tipo,Descripción\r\n' + crono(x).map(r => [r.anio, r.mes, r.dia, r.hora, r.tipo, r.texto].map(cell).join(',')).join('\r\n') + '\r\n';
+ const name = `Cronologia ${x.client} Exp ${String(x.exp).replace(/\//g, '-')}.csv`;
+ c.res.writeHead(200, { 'Content-Type': 'text/csv; charset=utf-8', 'Cache-Control': 'no-store', 'Content-Disposition': `attachment; filename="${name.replace(/[^\x20-\x7e]/g, '_').replace(/"/g, '')}"; filename*=UTF-8''${encodeURIComponent(name)}` });
+ c.res.end(csv);
+ audit(c.u.id, 'exportar_cronologia', x.exp, c.ip);
+ return undefined;
+});
+route('POST', '/api/clients/:id/cases', DIRABO, async c => {
+ const id = +c.params.id, b = await json(c.req); if (!q1('SELECT 1 FROM clients WHERE id=?', id)) throw new E(404, 'Cliente no encontrado.');
+ const tipo = S.TIPOS.find(t => t[1] === b.via); if (!tipo) throw new E(400, 'Elige el tipo de juicio.');
+ const d = caseData(b, null);
+ const cid = tx(() => { const cid = insertCase(id, tipo, d, c.u.id); run('INSERT INTO movements(case_id,fecha,tipo,texto,autor_id) VALUES(?,?,?,?,?)', cid, S.hoy(), 'Alta de expediente', `Nuevo asunto: ${tipo[1].toLowerCase()}.`, c.u.id); return cid; });
+ audit(c.u.id, 'alta_expediente', `${d.exp} (${tipo[1]})`, c.ip);
+ return { id: cid };
 });
 route('PATCH', '/api/clients/:id', DIRABO, async c => {
  const id = +c.params.id, b = await json(c.req), cl = q1('SELECT * FROM clients WHERE id=?', id); if (!cl) throw new E(404, 'Cliente no encontrado.');
@@ -293,12 +371,22 @@ route('POST', '/api/clients/:id/requests', STAFF, async c => {
 /* Expedientes */
 route('GET', '/api/cases', STAFF, c => casesFor(c.u));
 route('PATCH', '/api/cases/:id', DIRABO, async c => {
- const x = caseFor(c.u, +c.params.id), b = await json(c.req), et = int(b.etapa);
- if (et !== null && (et < 0 || et >= S.ETAPAS[x.materia].length)) throw new E(400, 'Etapa inválida.');
- run('UPDATE cases SET exp=?, juzgado=?, contraparte=?, via=?, etapa=?, abogado_id=?, pasante_id=?, activo=? WHERE id=?',
-  str(b.exp ?? x.exp, 40) || 'Por asignar', str(b.juzgado ?? x.juzgado, 120) || 'Por turnar', str(b.contraparte ?? x.contraparte, 120), str(b.via ?? x.via, 120) || x.via,
-  et ?? x.etapa, b.abogado_id === undefined ? x.abogado_id : int(b.abogado_id), b.pasante_id === undefined ? x.pasante_id : int(b.pasante_id), b.activo === false ? 0 : 1, x.id);
- audit(c.u.id, 'editar_expediente', x.exp, c.ip); return { ok: true };
+ const x = caseFor(c.u, +c.params.id), b = await json(c.req), et = b.etapa === undefined ? x.etapa : int(b.etapa), T = S.hoy();
+ if (et === null || et < 0 || et >= S.ETAPAS[x.materia].length) throw new E(400, 'Etapa inválida.');
+ const d = caseData(b, x);
+ let ef = null;
+ if (et !== x.etapa) {
+  ef = str(b.etapa_fecha, 10) || T;
+  if (!S.validDate(ef) || ef > T) throw new E(400, 'La fecha en que inició la etapa debe ser una fecha válida, no posterior a hoy.');
+  if (ef < d.fecha_inicio) throw new E(400, 'La etapa no puede iniciar antes que el asunto.');
+ }
+ tx(() => {
+  run('UPDATE cases SET exp=?, exp_numero=?, exp_anio=?, juzgado=?, contraparte=?, rol_cliente=?, fecha_inicio=?, via=?, etapa=?, abogado_id=?, pasante_id=?, activo=? WHERE id=?',
+   d.exp, d.exp_numero, d.exp_anio, d.juzgado, d.contraparte, d.rol_cliente, d.fecha_inicio, str(b.via ?? x.via, 160) || x.via, et, d.abogado_id, d.pasante_id, b.activo === false ? 0 : 1, x.id);
+  if (ef) run('INSERT INTO case_stages(case_id,etapa,fecha,user_id) VALUES(?,?,?,?) ON CONFLICT(case_id,etapa) DO UPDATE SET fecha=excluded.fecha, user_id=excluded.user_id', x.id, et, ef, c.u.id);
+  run('INSERT INTO case_stages(case_id,etapa,fecha,user_id) VALUES(?,0,?,?) ON CONFLICT(case_id,etapa) DO UPDATE SET fecha=excluded.fecha', x.id, d.fecha_inicio, c.u.id);
+ });
+ audit(c.u.id, 'editar_expediente', d.exp, c.ip); return { ok: true };
 });
 route('POST', '/api/cases/:id/gestiones', STAFF, async c => {
  const x = caseFor(c.u, +c.params.id), { fields: f, files } = await multipart(c.req), T = S.hoy();
@@ -405,7 +493,9 @@ route('GET', '/api/portal', ['cliente'], c => {
  for (const x of cases) {
   x.proximo = q('SELECT fecha,hora,kind FROM events WHERE case_id=? AND fecha>=? AND hecho=0 ORDER BY fecha,hora', x.id, T).filter(e => !S.INTERNOS.includes(e.kind))[0] || null;
   x.avisos = q("SELECT a.id,a.texto,a.comentario,a.created_at,u.name AS autor FROM avisos a LEFT JOIN users u ON u.id=a.autor_id WHERE a.case_id=? AND a.estado='publicado' ORDER BY a.id DESC LIMIT 50", x.id);
-  for (const k of ['contraparte', 'pasante_id', 'abogado_id', 'client_phone', 'limite', 'rest', 'rule', 'sm', 'lv']) delete x[k];
+  x.stages = q('SELECT etapa,fecha FROM case_stages WHERE case_id=? ORDER BY etapa', x.id);
+  /* Al cliente solo se le envía lo mínimo necesario para entender su asunto */
+  for (const k of ['contraparte', 'pasante_id', 'abogado_id', 'pasante', 'client_phone', 'limite', 'rest', 'rule', 'sm', 'lv', 'ult_mov', 'activo', 'created_at', 'exp_numero', 'exp_anio']) delete x[k];
  }
  return {
   client: q1('SELECT id,name FROM clients WHERE id=?', id), cases,

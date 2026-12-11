@@ -84,6 +84,9 @@ h3{font-size:16px;margin:18px 0 6px}
 .st.cur{font-weight:800}
 .st.cur .dot{border-color:var(--acc);background:var(--bg);color:var(--acc);box-shadow:0 0 0 6px rgba(125,149,255,.22)}
 .tl.big .st{flex-basis:118px;font-size:14px}
+.sd{display:block;margin-top:3px;font-size:13px;font-weight:600;color:var(--mut);font-variant-numeric:tabular-nums}
+tr.fut td{color:var(--acc)}
+.tbl td{font-variant-numeric:tabular-nums}
 .cal{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));border:1px solid var(--line);border-radius:14px;overflow:hidden;background:var(--pan)}
 .cal .h{padding:8px;font-size:13px;color:var(--mut);background:var(--pan2);font-weight:700}
 .cal .d{min-height:104px;padding:6px;border:0;border-top:1px solid var(--line);border-left:1px solid var(--line);background:var(--pan);text-align:left;display:flex;flex-direction:column;gap:3px;align-items:stretch}

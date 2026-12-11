@@ -18,6 +18,16 @@ const norm = s => String(s).normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase
 const fL = s => { const d = D(s); return `${DIA[d.getDay()]} ${d.getDate()} de ${MES[d.getMonth()]} de ${d.getFullYear()}`; };
 const fM = (s, ref) => { const d = D(s), y = (ref ? D(ref) : new Date()).getFullYear(); return `${DIA[d.getDay()]} ${d.getDate()} de ${MES[d.getMonth()]}${d.getFullYear() !== y ? ' de ' + d.getFullYear() : ''}`; };
 const fS = s => { const d = D(s); return `${d.getDate()} ${MES[d.getMonth()].slice(0, 3)}`; };
+/* Fecha con números: día/mes/año, como se escribe en México */
+const fN = s => { const [y, m, d] = String(s).split('-'); return d ? `${d}/${m}/${y}` : ''; };
+/* Nombre de usuario sugerido: inicial del nombre + primer apellido, sin acentos */
+const userSugg = name => {
+ const w = norm(name).replace(/^(lic\.?|licenciad[oa]|ing\.?|dr\.?|dra\.?)\s+/, '').replace(/[^a-z0-9.\s_-]/g, '').trim().split(/\s+/).filter(Boolean);
+ const u = w.length >= 3 ? w[0][0] + w[w.length - 2] : w.length === 2 ? w[0][0] + w[1] : (w[0] || '');
+ return u.replace(/[^a-z0-9._-]/g, '').slice(0, 30);
+};
+const validUser = u => /^[a-z0-9][a-z0-9._-]{2,39}$/i.test(String(u));
+const ROLC = { actor: 'Actor o demandante', demandado: 'Demandado', promovente: 'Promovente (sin contraparte en juicio)', tercero: 'Tercero interesado' };
 const h12 = h => { if (!h) return ''; const [H, M] = h.split(':').map(Number); return `${H % 12 || 12}:${pad(M)} ${H < 12 ? 'a. m.' : 'p. m.'}`; };
 
 const ETAPAS = {
@@ -68,6 +78,18 @@ function anal0(t, today, inh) {
   if (f < today) r.warn.push(`El ${d.getDate()} de ${MES[mi]} de ${d.getFullYear()} ya pasó.`);
   else if (!bad && !habil(f, inh)) r.warn.push(`El ${fL(f)} es día inhábil.`);
  }
+ /* Fechas escritas con números: 05/12/2026, 5-12-26, 05.12.2026 (día, mes, año) o 2026-12-05 (año, mes, día) */
+ const rn = /(?:(lunes|martes|mi[eé]rcoles|jueves|viernes|s[aá]bado|domingo)\s+)?\b(?:(\d{4})-(\d{1,2})-(\d{1,2})|(\d{1,2})[\/.-](\d{1,2})[\/.-](\d{4}|\d{2}))\b/gi;
+ while ((m = rn.exec(t))) {
+  const y = m[2] ? +m[2] : (m[7].length === 2 ? 2000 + +m[7] : +m[7]), mo = +(m[3] || m[6]), da = +(m[4] || m[5]);
+  const f = `${y}-${pad(mo)}-${pad(da)}`;
+  if (!validDate(f)) { r.warn.push(`La fecha “${m[0].trim()}” no existe en el calendario.`); continue; }
+  if (r.dates.includes(f)) continue;
+  r.dates.push(f); const d = D(f); let bad = false;
+  if (m[1] && norm(m[1]) !== norm(DIA[d.getDay()])) { bad = true; r.warn.push(`El texto dice “${m[1]}”, pero el ${fN(f)} cae en ${DIA[d.getDay()]}. Verifica la fecha antes de guardar.`); }
+  if (f < today) r.warn.push(`El ${fN(f)} ya pasó.`);
+  else if (!bad && !habil(f, inh)) r.warn.push(`El ${fN(f)} (${fL(f)}) es día inhábil.`);
+ }
  const tm = t.match(/\b(\d{1,2})(?::(\d{2}))?\s*(a\.?\s?m\.?|p\.?\s?m\.?|hrs\.?|horas)/i);
  if (tm) { let H = +tm[1]; const M = tm[2] ? +tm[2] : 0, ap = tm[3].toLowerCase().replace(/[\s.]/g, ''); if (ap === 'pm' && H < 12) H += 12; if (ap === 'am' && H === 12) H = 0; if (H < 24 && M < 60) r.h = `${pad(H)}:${pad(M)}`; }
  const K = [[/oficio/, 'oficio'], [/para acuerdo|fecha de salida/, 'acuerdo'], [/audiencia/, 'audiencia'], [/diligencia|actuario|embargo/, 'diligencia'], [/\bbaja\b|archivo/, 'baja'], [/termino|vence|plazo|dias habiles/, 'termino'], [/promocion|escrito|se presento|presentamos/, 'promocion']];
@@ -99,6 +121,6 @@ function msgFor(k, f, h, nombre, materia, exp, tipo, today) {
 }
 const SIMPLE = { termino: 'vence un plazo que ya estamos atendiendo', oficio: 'recogeremos documentos oficiales en el juzgado', acuerdo: 'esperamos la respuesta del juez', audiencia: 'tienes audiencia con el juez', diligencia: 'un funcionario del juzgado hará una visita oficial', baja: 'fecha límite del juzgado; ya estamos actuando', promocion: 'presentaremos un escrito para avanzar', nota: 'revisaremos tu expediente' };
 
-const S = { pad, MES, DIA, D, iso, hoy, addD, dd, validDate, inhSet, habil, addBiz, cap, norm, fL, fM, fS, h12, ETAPAS, TS, NV, KIND, INTERNOS, TIPOS_GESTION, REINICIA, TIPOS, DOCS, niv, anal0, evTitle, msgFor, SIMPLE };
+const S = { pad, MES, DIA, D, iso, hoy, addD, dd, validDate, inhSet, habil, addBiz, cap, norm, fL, fM, fS, fN, userSugg, validUser, ROLC, h12, ETAPAS, TS, NV, KIND, INTERNOS, TIPOS_GESTION, REINICIA, TIPOS, DOCS, niv, anal0, evTitle, msgFor, SIMPLE };
 if (typeof module !== 'undefined' && module.exports) module.exports = S; else root.CJA_S = S;
 })(typeof window !== 'undefined' ? window : globalThis);
