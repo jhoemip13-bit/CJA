@@ -1,0 +1,268 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Arquitectura de la base de datos de CJA</title>
+<meta name="claude:search" content="Documento técnico con la arquitectura de la base de datos de una aplicación de control para un despacho jurídico: diagrama de dominios, cálculo de caducidad y diccionario de datos tabla por tabla. Fondo oscuro, diagrama de cajas y flechas, tablas de campos. También llamado modelo de datos, esquema o diagrama entidad-relación.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;600;700;800&display=swap">
+<style>
+:root{color-scheme:dark;--bg:#0b0d11;--pan:#141821;--pan2:#1b202b;--line:#2a3140;--ink:#e9ecf2;--mut:#9aa3b3;--acc:#7d95ff;--yel:#f1c453}
+*{box-sizing:border-box;min-width:0}
+html{scroll-padding-top:72px}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Manrope,"Segoe UI",system-ui,sans-serif;overflow-x:clip}
+pre,.scroll{overflow-x:auto}
+code{overflow-wrap:anywhere;font:600 .92em/1.4 Consolas,"Cascadia Mono",monospace;color:#c9d3ff}
+.w{max-width:1240px;margin:0 auto;padding:0 clamp(16px,3vw,32px)}
+header{background:#10152a;border-bottom:1px solid var(--line);padding:40px 0 34px}
+header .tag{display:inline-flex;gap:10px;align-items:center;font-weight:700;color:var(--mut);font-size:14px}
+header .tag b{display:grid;place-items:center;width:34px;height:34px;border-radius:9px;background:var(--acc);color:#0b0d11;font-size:12px}
+h1{font-size:clamp(32px,4.4vw,50px);line-height:1.05;margin:16px 0 14px;font-weight:800;max-width:22ch}
+.lead{font-size:18px;color:#c9cfdb;max-width:68ch;margin:0}
+.kp{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(200px,100%),1fr));gap:14px;margin-top:28px;align-content:end}
+@media(min-width:1000px){.hg{display:grid;grid-template-columns:minmax(0,1.25fr) minmax(0,1fr);gap:40px;align-items:end}.kp{margin-top:0}}
+.kp div{background:var(--pan);border:1px solid var(--line);border-radius:14px;padding:16px 18px}
+.kp b{display:block;font-size:40px;line-height:1;font-weight:800;margin-bottom:6px}
+.kp b.a{color:var(--acc)}
+.kp span{color:var(--mut);font-size:14px}
+nav.toc{position:sticky;top:0;z-index:5;background:rgba(11,13,17,.94);border-bottom:1px solid var(--line);backdrop-filter:blur(6px)}
+nav.toc .w{display:flex;gap:6px;padding-block:10px}
+nav.toc a{flex:none;color:var(--mut);text-decoration:none;font-weight:700;font-size:14px;padding:10px 12px;border-radius:9px;min-height:44px;display:inline-flex;align-items:center}
+nav.toc a:hover,nav.toc a:focus-visible{background:var(--pan2);color:var(--ink)}
+@media(max-width:900px){nav.toc{position:static}}
+section{padding:44px 0 8px}
+h2{font-size:28px;line-height:1.15;margin:0 0 10px;font-weight:800}
+h3{font-size:18px;margin:0 0 4px}
+p{max-width:70ch}
+.mut{color:var(--mut)}
+figure{margin:18px 0 0;background:var(--pan);border:1px solid var(--line);border-radius:16px;padding:16px}
+figure .scroll svg{display:block;width:100%;min-width:760px;height:auto}
+figcaption{color:var(--mut);font-size:15px;margin-top:10px;max-width:80ch}
+.dec{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(280px,100%),1fr));gap:14px;margin-top:16px}
+.dec div{background:var(--pan);border:1px solid var(--line);border-radius:14px;padding:18px}
+.dec div.k{border-color:#4b5aa8}
+.dec p{margin:6px 0 0;font-size:15px}
+.dec .r{color:var(--acc);font-weight:700}
+.steps{display:grid;gap:10px;margin-top:16px}
+.step{display:grid;grid-template-columns:44px minmax(0,1fr);gap:14px;align-items:start;background:var(--pan);border:1px solid var(--line);border-radius:14px;padding:14px 16px}
+.step i{font-style:normal;display:grid;place-items:center;width:44px;height:44px;border-radius:50%;background:var(--pan2);border:2px solid var(--acc);font-weight:800;color:var(--acc)}
+.step p{margin:2px 0 0;font-size:15px}
+.lv{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;margin-top:12px}
+.lv div{border-radius:10px;padding:10px 12px;font-size:14px;font-weight:700}
+.dom{margin-top:30px}
+.dom>p{margin:0 0 14px}
+.tbls{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(460px,100%),1fr));gap:14px}
+.t{background:var(--pan);border:1px solid var(--line);border-radius:14px;padding:16px 18px}
+.t.f2{background:#11141c;border-style:dashed}
+.t .hd{display:flex;gap:10px;align-items:center;flex-wrap:wrap;justify-content:space-between}
+.pill{font-size:13px;font-weight:700;padding:2px 10px;border-radius:99px;border:1px solid var(--line);white-space:nowrap}
+.pill.on{color:#4fcb8f;border-color:#1f4a35;background:#0f2219}
+.pill.nx{color:var(--yel);border-color:#544521;background:#221d0f}
+.t>p{margin:6px 0 10px;font-size:15px;color:#c9cfdb}
+table{width:100%;border-collapse:collapse;font-size:14px}
+th{text-align:left;color:var(--mut);font-weight:600;padding:7px 8px;border-bottom:1px solid var(--line)}
+td{padding:7px 8px;border-bottom:1px solid #20263224;vertical-align:top;border-bottom-color:#222836}
+tr:last-child td{border-bottom:0}
+td:first-child{white-space:nowrap}
+td.ty{color:var(--mut);white-space:nowrap}
+ul.rules{margin:14px 0 0;padding-left:20px;max-width:80ch}
+ul.rules li{margin:8px 0}
+footer{padding:40px 0 56px;color:var(--mut);font-size:14px}
+@media(max-width:600px){table{font-size:13px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px;border-bottom:1px solid var(--line)}.stack td{display:flow-root;border:0;padding:3px 0;padding-inline-start:8em;text-align:start;white-space:normal}.stack td::before{content:attr(data-l);float:inline-start;width:7.5em;margin-inline-start:-8em;white-space:normal;color:var(--mut)}.stack td:empty{display:none}.lv{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(prefers-reduced-motion:reduce){*{scroll-behavior:auto!important}}
+</style>
+<script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
+</head>
+<body>
+<header><div class="w">
+ <div class="hg"><div>
+ <span class="tag"><b>CJA</b> Control jurídico del despacho · Base de datos</span>
+ <h1>Todo en CJA gira alrededor del expediente</h1>
+ <p class="lead">Hoy la aplicación guarda todo en 11 tablas de un solo archivo (<code>data/cja.db</code>) y los documentos en carpetas con el nombre de cada cliente. Para la fase 2 se agregan 13 tablas: recursos, oficios y exhortos, ruta de juzgados, promociones sugeridas, cobranza y envíos automáticos por WhatsApp. Antes de construirlas hay cuatro decisiones que tomar.</p>
+ </div><div class="kp">
+  <div><b>11</b><span>tablas en uso hoy (MVP)</span></div>
+  <div><b class="a">13</b><span>tablas nuevas para la fase 2</span></div>
+  <div><b>1</b><span>archivo de base de datos, más la carpeta de documentos</span></div>
+  <div><b>0</b><span>borrados físicos: los asuntos se archivan</span></div>
+ </div></div>
+</div></header>
+<nav class="toc" aria-label="Secciones"><div class="w scroll">
+ <a href="#diagrama">Diagrama</a><a href="#decisiones">Qué decidir</a><a href="#calculos">Cálculos</a><a href="#diccionario">Diccionario de datos</a><a href="#reglas">Reglas de seguridad</a>
+</div></nav>
+<main class="w">
+
+<section id="diagrama">
+ <h2>Siete bloques, un centro</h2>
+ <p class="mut">Cada caja es un bloque de tablas. Las flechas indican a quién pertenece cada registro y con qué campo se une.</p>
+ <figure>
+  <div class="scroll">
+  <svg viewBox="0 0 900 560" role="img" aria-label="Diagrama de la base de datos: el bloque de expedientes (clientes, expedientes, juzgados y partes) está al centro; acceso, comunicación, seguimiento procesal, cobranza, documentos y configuración apuntan a él por client_id y case_id; los documentos se guardan como archivos en la carpeta data/documentos.">
+   <defs><marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#9aa3b3"/></marker></defs>
+   <g fill="none" stroke="#9aa3b3" stroke-width="1.6">
+    <path d="M240 112 L330 236" marker-end="url(#ar)"/>
+    <path d="M450 116 L450 198" marker-end="url(#ar)"/>
+    <path d="M660 150 L572 236" marker-end="url(#ar)"/>
+    <path d="M660 360 L572 318" marker-end="url(#ar)"/>
+    <path d="M450 420 L450 352" marker-end="url(#ar)"/>
+    <path d="M240 440 L330 330" marker-end="url(#ar)" stroke-dasharray="5 5"/>
+    <path d="M560 490 L658 490" marker-end="url(#ar)"/>
+   </g>
+   <g font-size="12" fill="#9aa3b3">
+    <text x="276" y="186" text-anchor="end">abogado · pasante</text>
+    <text x="276" y="201" text-anchor="end">cliente</text>
+    <text x="460" y="162">client_id · case_id</text>
+    <text x="598" y="232">case_id</text>
+    <text x="598" y="358">case_id</text>
+    <text x="460" y="392">client_id · case_id</text>
+    <text x="264" y="390" text-anchor="end">reglas de cómputo</text>
+    <text x="609" y="482" text-anchor="middle">ruta del archivo</text>
+   </g>
+   <g font-family="Manrope,Segoe UI,sans-serif">
+    <rect x="20" y="40" width="220" height="120" rx="12" fill="#141821" stroke="#2a3140"/>
+    <text x="36" y="66" font-size="14" font-weight="800" fill="#e9ecf2">Acceso y bitácora</text>
+    <text x="36" y="92" font-size="13" fill="#e9ecf2">users</text>
+    <text x="36" y="114" font-size="13" fill="#e9ecf2">sessions</text>
+    <text x="36" y="136" font-size="13" fill="#e9ecf2">audit</text>
+
+    <rect x="340" y="20" width="220" height="96" rx="12" fill="#141821" stroke="#2a3140"/>
+    <text x="356" y="46" font-size="14" font-weight="800" fill="#e9ecf2">Comunicación</text>
+    <text x="356" y="72" font-size="13" fill="#e9ecf2">avisos</text>
+    <text x="356" y="94" font-size="13" fill="#f1c453">envios · fase 2</text>
+
+    <rect x="330" y="200" width="240" height="150" rx="12" fill="#1a2140" stroke="#7d95ff" stroke-width="2"/>
+    <text x="348" y="228" font-size="15" font-weight="800" fill="#e9ecf2">Expedientes</text>
+    <text x="348" y="256" font-size="13" fill="#e9ecf2">clients</text>
+    <text x="348" y="278" font-size="13" fill="#e9ecf2">cases</text>
+    <text x="348" y="300" font-size="13" fill="#f1c453">juzgados · fase 2</text>
+    <text x="348" y="322" font-size="13" fill="#f1c453">partes · fase 2</text>
+
+    <rect x="660" y="20" width="220" height="236" rx="12" fill="#141821" stroke="#2a3140"/>
+    <text x="676" y="46" font-size="14" font-weight="800" fill="#e9ecf2">Seguimiento procesal</text>
+    <text x="676" y="72" font-size="13" fill="#e9ecf2">movements</text>
+    <text x="676" y="94" font-size="13" fill="#e9ecf2">events</text>
+    <text x="676" y="116" font-size="13" fill="#f1c453">recursos · fase 2</text>
+    <text x="676" y="138" font-size="13" fill="#f1c453">tramites · fase 2</text>
+    <text x="676" y="160" font-size="13" fill="#f1c453">tramite_pasos · fase 2</text>
+    <text x="676" y="182" font-size="13" fill="#f1c453">revisiones_juzgado · fase 2</text>
+    <text x="676" y="204" font-size="13" fill="#f1c453">sugerencias_promocion · f2</text>
+    <text x="676" y="226" font-size="13" fill="#f1c453">plantillas_escrito · fase 2</text>
+
+    <rect x="660" y="300" width="220" height="120" rx="12" fill="#141821" stroke="#2a3140"/>
+    <text x="676" y="326" font-size="14" font-weight="800" fill="#e9ecf2">Cobranza</text>
+    <text x="676" y="352" font-size="13" fill="#f1c453">honorarios · fase 2</text>
+    <text x="676" y="374" font-size="13" fill="#f1c453">parcialidades · fase 2</text>
+    <text x="676" y="396" font-size="13" fill="#f1c453">pagos · fase 2</text>
+
+    <rect x="20" y="400" width="220" height="96" rx="12" fill="#141821" stroke="#2a3140"/>
+    <text x="36" y="426" font-size="14" font-weight="800" fill="#e9ecf2">Configuración</text>
+    <text x="36" y="452" font-size="13" fill="#e9ecf2">settings</text>
+    <text x="36" y="474" font-size="13" fill="#f1c453">dias_inhabiles · fase 2</text>
+
+    <rect x="340" y="420" width="220" height="96" rx="12" fill="#141821" stroke="#2a3140"/>
+    <text x="356" y="446" font-size="14" font-weight="800" fill="#e9ecf2">Documentos</text>
+    <text x="356" y="472" font-size="13" fill="#e9ecf2">doc_requests</text>
+    <text x="356" y="494" font-size="13" fill="#e9ecf2">documents</text>
+
+    <rect x="660" y="458" width="220" height="64" rx="12" fill="none" stroke="#9aa3b3" stroke-dasharray="5 5"/>
+    <text x="676" y="484" font-size="14" font-weight="800" fill="#e9ecf2">Disco</text>
+    <text x="676" y="506" font-size="13" fill="#9aa3b3">data/documentos/</text>
+   </g>
+  </svg>
+  </div>
+  <figcaption>Cada movimiento, fecha, aviso, documento y cobro apunta a un expediente (<code>case_id</code>), y cada expediente a su cliente (<code>client_id</code>). Las tablas en amarillo son de la fase 2. Los archivos no se guardan dentro de la base de datos: la tabla <code>documents</code> solo guarda su ruta en el disco.</figcaption>
+ </figure>
+</section>
+
+<section id="decisiones">
+ <h2>Cuatro decisiones antes de la fase 2</h2>
+ <div class="dec">
+  <div class="k"><h3>1. Contrapartes y juzgados como catálogos</h3><p>Hoy son texto libre dentro del expediente. Con las tablas <code>partes</code> y <code>juzgados</code>, la revisión de conflictos de intereses encuentra nombres en cualquier rol y se pueden sacar reportes por juzgado.</p><p class="r">Recomendado: sí.</p></div>
+  <div class="k"><h3>2. Seguir con SQLite</h3><p>SQLite basta para un despacho que trabaja desde un servidor, aunque lo usen decenas de personas a la vez. PostgreSQL solo conviene si se ponen varios servidores o si el hosting ofrece respaldos administrados.</p><p class="r">Recomendado: SQLite en la fase 2.</p></div>
+  <div class="k"><h3>3. Dónde viven los datos</h3><p>La carpeta <code>data/</code> no debe quedar en OneDrive: la sincronización puede dañar la base de datos abierta y sube documentos confidenciales. Debe ir en el servidor, con un respaldo diario cifrado fuera de él.</p><p class="r">Recomendado: servidor más respaldo diario.</p></div>
+  <div class="k"><h3>4. Plazos y días inhábiles oficiales</h3><p>Los plazos de caducidad (civil 180 y mercantil 120 días) y los umbrales de prioridad son valores de partida. La tabla <code>dias_inhabiles</code> guardará la fuente de cada fecha (circular o ley) para que el cómputo se pueda revisar.</p><p class="r">Pendiente: confirmación del despacho.</p></div>
+ </div>
+</section>
+
+<section id="calculos">
+ <h2>Lo que se calcula y no se guarda</h2>
+ <p class="mut">La prioridad y la caducidad se recalculan cada vez que alguien abre la aplicación. Así nunca quedan desactualizadas.</p>
+ <div class="steps">
+  <div class="step"><i>1</i><div><b>Último movimiento procesal</b><p>Al registrar un acuerdo escaneado o una promoción presentada, el campo <code>cases.ult_mov</code> toma la fecha de hoy. Las notas de seguimiento no lo cambian.</p></div></div>
+  <div class="step"><i>2</i><div><b>Días sin movimiento</b><p>Hoy menos <code>ult_mov</code>, en días naturales.</p></div></div>
+  <div class="step"><i>3</i><div><b>Límite de caducidad</b><p><code>ult_mov</code> más los días de la materia en <code>settings</code>. Aparece en el calendario como fecha automática; en familiar (0 días) no se calcula.</p></div></div>
+  <div class="step"><i>4</i><div><b>Prioridad de seguimiento</b><p>Según los umbrales de <code>settings</code>, que el director puede cambiar en Ajustes.</p>
+   <div class="lv"><div style="background:#0f2219;color:#4fcb8f">Al día · menos de 30 días</div><div style="background:#221d0f;color:#f1c453">Media · desde 30 días</div><div style="background:#24180f;color:#ff9d5c">Alta · desde 60 días</div><div style="background:#26141a;color:#ff6b6b">Urgente · faltan 30 días o menos</div></div></div></div>
+  <div class="step"><i>5</i><div><b>Términos en días hábiles</b><p>Desde la publicación, surte efectos al día hábil siguiente y el plazo corre después, sin contar sábados, domingos ni días inhábiles. El resultado se guarda como fecha en <code>events</code> o <code>recursos</code>, para que no cambie si después se agrega un día inhábil.</p></div></div>
+ </div>
+</section>
+
+<section id="diccionario">
+ <h2>Diccionario de datos</h2>
+ <p class="mut">Tabla por tabla, con sus campos. Las tablas con borde punteado son de la fase 2. Las fechas se guardan como <code>AAAA-MM-DD</code> en hora local de Guadalajara.</p>
+ <div id="dic"></div>
+</section>
+
+<section id="reglas">
+ <h2>Reglas que protegen los datos</h2>
+ <ul class="rules">
+  <li><b>Nada se borra.</b> Un asunto concluido queda con <code>activo = 0</code>; los usuarios se desactivan y los documentos se conservan. Así no se pierde el historial de un expediente.</li>
+  <li><b>Los permisos se revisan en el servidor.</b> Cada consulta filtra por rol: el pasante solo ve los expedientes donde es <code>abogado_id</code> o <code>pasante_id</code>, y el cliente solo los de su <code>client_id</code>.</li>
+  <li><b>Las contraseñas no se guardan.</b> Solo su huella con scrypt y sal aleatoria. Las sesiones guardan la huella SHA-256 del token de la cookie, no el token.</li>
+  <li><b>Todo queda en la bitácora.</b> Entradas, intentos fallidos, altas, cambios, revisiones de documentos y cada documento consultado.</li>
+  <li><b>Los archivos se validan por su contenido.</b> Se aceptan PDF, JPG y PNG reales; el nombre en disco lo pone el servidor (<code>Documento - Cliente - fecha</code>), nunca el usuario.</li>
+  <li><b>Los cambios de estructura se aplican con migraciones numeradas.</b> Cada versión de la base de datos aplica sus cambios en orden y sin perder datos. Antes de cada migración se respalda <code>cja.db</code>.</li>
+ </ul>
+</section>
+</main>
+<footer><div class="w">CJA · Arquitectura de la base de datos · Versión del 11 de diciembre de 2026. Las tablas en uso corresponden a <code>db.js</code> del repositorio.</div></footer>
+
+<script>
+{
+const E = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const N='número',T='texto',F='fecha',B='sí / no',R=t=>'→ '+t;
+const D = [
+ ['Expedientes','El centro de todo: quién es el cliente y qué asunto llevamos.',[
+  ['clients',1,'Un registro por cliente, con su nombre completo. Es la "carpeta" del cliente.',[['id',N,'Clave'],['name',T,'Nombre completo'],['phone',T,'WhatsApp'],['email',T,'Correo'],['privacy_ok',B,'Firmó el aviso de privacidad y acepta avisos'],['created_at',F,'Fecha de alta']]],
+  ['cases',1,'Un registro por expediente o juicio. Un cliente puede tener varios.',[['id',N,'Clave'],['client_id',R('clients'),'Dueño del asunto'],['exp',T,'Número de expediente (o "Por asignar")'],['materia',T,'Civil, Mercantil o Familiar'],['via',T,'Tipo de juicio'],['juzgado',T,'Juzgado (fase 2: juzgado_id → juzgados)'],['contraparte',T,'Contraparte (fase 2: tabla partes)'],['abogado_id',R('users'),'Abogado responsable'],['pasante_id',R('users'),'Pasante asignado'],['etapa',N,'Etapa actual de la línea de tiempo (0 = primera)'],['ult_mov',F,'Último movimiento procesal: base de la caducidad'],['activo',B,'0 = concluido y archivado'],['created_at',F,'Fecha de alta']]],
+  ['juzgados',0,'Catálogo de juzgados para no escribirlos a mano y sacar reportes por juzgado.',[['id',N,'Clave'],['nombre',T,'Ej.: Juzgado 3° de lo Civil'],['materia',T,'Civil, Mercantil o Familiar'],['distrito',T,'Partido judicial o municipio'],['domicilio',T,'Dirección para la ruta'],['activo',B,'Sigue en funciones']]],
+  ['partes',0,'Personas que intervienen en cada juicio. Alimenta la revisión de conflictos de intereses.',[['id',N,'Clave'],['case_id',R('cases'),'Expediente'],['nombre',T,'Nombre completo'],['rol',T,'Actor, demandado, tercero o abogado contrario'],['rfc_curp',T,'Opcional, para distinguir homónimos'],['notas',T,'Observaciones']]]
+ ]],
+ ['Seguimiento procesal','Lo que pasa en el juzgado y lo que hay que hacer.',[
+  ['movements',1,'Historial del expediente: acuerdos escaneados, notas de juzgado, promociones, oficios.',[['id',N,'Clave'],['case_id',R('cases'),'Expediente'],['fecha',F,'Fecha del movimiento'],['tipo',T,'Acuerdo escaneado, nota de seguimiento, promoción presentada…'],['texto',T,'Nota o texto del acuerdo'],['autor_id',R('users'),'Quién lo registró'],['document_id',R('documents'),'Escaneo adjunto, si lo hay'],['created_at',F,'Momento del registro']]],
+  ['events',1,'Calendario: términos, oficios, acuerdos, audiencias, diligencias, bajas y tareas.',[['id',N,'Clave'],['case_id',R('cases'),'Expediente'],['fecha',F,'Día'],['hora',T,'HH:MM, opcional'],['kind',T,'termino, oficio, acuerdo, audiencia, diligencia, baja, tarea, promocion, nota'],['texto',T,'Descripción'],['hecho',B,'Ya se atendió'],['creado_por',R('users'),'Quién lo agendó'],['created_at',F,'Momento del registro']]],
+  ['recursos',0,'Apelaciones, revocaciones y amparos con su plazo calculado.',[['id',N,'Clave'],['case_id',R('cases'),'Expediente'],['tipo',T,'Apelación, revocación, amparo indirecto, amparo directo'],['resolucion',T,'Qué se impugna'],['notificado',F,'Fecha de notificación'],['surte_efectos',F,'Día hábil siguiente'],['vence',F,'Último día para presentarlo'],['estado',T,'Por presentar, presentado, admitido, resuelto'],['resultado',T,'Sentido de la resolución'],['event_id',R('events'),'Vencimiento en el calendario']]],
+  ['tramites',0,'Oficios, exhortos y edictos, cada uno con su etapa.',[['id',N,'Clave'],['case_id',R('cases'),'Expediente'],['tipo',T,'Oficio, exhorto o edicto'],['destino',T,'Autoridad o juzgado exhortado'],['etapa',T,'Ordenado, elaborado, recogido, entregado o diligenciado, devuelto'],['responsable_id',R('users'),'Quién lo lleva'],['fecha_limite',F,'Fecha de seguimiento']]],
+  ['tramite_pasos',0,'Historial de cada trámite: cuándo cambió de etapa y quién lo movió.',[['id',N,'Clave'],['tramite_id',R('tramites'),'Trámite'],['etapa',T,'Etapa alcanzada'],['fecha',F,'Cuándo'],['nota',T,'Detalle (con quién, folio de acuse)'],['user_id',R('users'),'Quién lo registró']]],
+  ['revisiones_juzgado',0,'La ruta del día: qué expedientes revisó cada litigante y qué encontró.',[['id',N,'Clave'],['fecha',F,'Día de la ruta'],['case_id',R('cases'),'Expediente revisado'],['user_id',R('users'),'Litigante'],['resultado',T,'Con acuerdo, sin acuerdo, no localizado'],['nota',T,'Observaciones']]],
+  ['sugerencias_promocion',0,'La siguiente promoción sugerida para cada expediente, y si se pidió o se descartó.',[['id',N,'Clave'],['case_id',R('cases'),'Expediente'],['plantilla_id',R('plantillas_escrito'),'Escrito sugerido'],['etapa',N,'Etapa a la que aplica'],['estado',T,'Por decidir, solicitada, descartada'],['decidido_por',R('users'),'Quién decidió'],['decidido_en',F,'Cuándo'],['event_id',R('events'),'Tarea creada al solicitarla']]],
+  ['plantillas_escrito',0,'Modelos de promoción por materia y etapa, con campos que se llenan solos.',[['id',N,'Clave'],['materia',T,'Civil, Mercantil o Familiar'],['etapa',N,'Etapa a la que aplica'],['titulo',T,'Ej.: Se solicita se dicte sentencia'],['cuerpo',T,'Texto con {cliente}, {exp}, {juzgado}'],['activo',B,'Disponible']]]
+ ]],
+ ['Documentos','Lo que se pide a cada cliente y lo que ya entregó.',[
+  ['doc_requests',1,'Documentos que el despacho necesita de un cliente.',[['id',N,'Clave'],['client_id',R('clients'),'Cliente'],['case_id',R('cases'),'Expediente, opcional'],['nombre',T,'Ej.: Identificación oficial (INE)'],['estado',T,'Pendiente o recibido'],['nota',T,'Motivo si el anterior no se leía'],['created_at',F,'Cuándo se pidió']]],
+  ['documents',1,'Cada archivo subido. El archivo vive en el disco; aquí van sus datos y su revisión.',[['id',N,'Clave'],['client_id',R('clients'),'Cliente'],['case_id',R('cases'),'Expediente, opcional'],['request_id',R('doc_requests'),'Solicitud que atiende'],['nombre',T,'Nombre del documento'],['carpeta',T,'Documentación personal, Expediente …/Acuerdos…'],['archivo',T,'Ruta en data/documentos'],['mime',T,'PDF, JPG o PNG'],['size',N,'Tamaño en bytes'],['ancho / alto',N,'Píxeles, para revisar que se lea'],['estado',T,'En revisión, aceptado o ilegible'],['motivo',T,'Por qué no se lee'],['subido_por',R('users'),'Quién lo subió'],['created_at',F,'Cuándo']]]
+ ]],
+ ['Comunicación','Los avisos en palabras sencillas y su envío.',[
+  ['avisos',1,'Mensajes para el cliente. Aparecen en su portal; los de pasantes esperan aprobación.',[['id',N,'Clave'],['client_id',R('clients'),'Cliente'],['case_id',R('cases'),'Expediente, opcional'],['texto',T,'Mensaje sin tecnicismos'],['comentario',T,'Comentario adicional del abogado'],['estado',T,'Pendiente o publicado'],['autor_id',R('users'),'Quién lo escribió'],['aprobado_por',R('users'),'Quién lo aprobó'],['whatsapp_abierto',B,'Se abrió el envío por WhatsApp'],['created_at',F,'Cuándo']]],
+  ['envios',0,'Cola de envíos por la API de WhatsApp Business y por correo, con su estado de entrega. Incluye el resumen de las 9 a. m.',[['id',N,'Clave'],['aviso_id',R('avisos'),'Aviso que se envía, si aplica'],['canal',T,'WhatsApp o correo'],['destino',T,'Número o correo'],['tipo',T,'Aviso, resumen diario, recordatorio'],['contenido',T,'Texto enviado'],['programado',F,'Fecha y hora de envío (lunes a viernes 9:00)'],['estado',T,'En cola, enviado, entregado, leído, error'],['proveedor_id',T,'Folio del mensaje en WhatsApp'],['intentos',N,'Reintentos tras un error']]]
+ ]],
+ ['Cobranza','Honorarios pactados por asunto y lo que se ha pagado.',[
+  ['honorarios',0,'El acuerdo de honorarios de cada expediente.',[['id',N,'Clave'],['case_id',R('cases'),'Expediente'],['esquema',T,'Fijo, por etapa, iguala mensual o porcentaje de lo recuperado'],['monto_total',N,'Monto pactado, en pesos'],['notas',T,'Condiciones'],['activo',B,'Vigente']]],
+  ['parcialidades',0,'Pagos programados con su vencimiento.',[['id',N,'Clave'],['honorario_id',R('honorarios'),'Acuerdo'],['concepto',T,'Ej.: Anticipo, sentencia'],['vence',F,'Fecha de pago'],['monto',N,'Pesos'],['estado',T,'Pendiente, pagada o vencida']]],
+  ['pagos',0,'Pagos recibidos.',[['id',N,'Clave'],['honorario_id',R('honorarios'),'Acuerdo'],['parcialidad_id',R('parcialidades'),'Parcialidad que cubre, opcional'],['fecha',F,'Cuándo se pagó'],['monto',N,'Pesos'],['metodo',T,'Efectivo, transferencia o tarjeta'],['referencia',T,'Folio o comprobante'],['registrado_por',R('users'),'Quién lo registró']]]
+ ]],
+ ['Acceso y bitácora','Quién entra, qué puede ver y qué hizo.',[
+  ['users',1,'Cuentas de director, abogados, pasantes y clientes.',[['id',N,'Clave'],['email',T,'Correo de acceso, único'],['name',T,'Nombre'],['role',T,'director, abogado, pasante o cliente'],['client_id',R('clients'),'Solo en cuentas de cliente'],['pass_hash',T,'Huella scrypt de la contraseña'],['must_change',B,'Debe cambiar la contraseña temporal'],['active',B,'0 = cuenta desactivada'],['created_at',F,'Alta']]],
+  ['sessions',1,'Sesiones abiertas (12 horas).',[['token_hash',T,'Huella SHA-256 del token de la cookie (clave)'],['user_id',R('users'),'Usuario'],['expires_at',N,'Vencimiento']]],
+  ['audit',1,'Bitácora de entradas, cambios y documentos consultados.',[['id',N,'Clave'],['user_id',R('users'),'Quién'],['accion',T,'login, alta_cliente, ver_documento…'],['detalle',T,'Sobre qué'],['ip',T,'Desde dónde'],['created_at',F,'Cuándo']]]
+ ]],
+ ['Configuración','Reglas de cómputo que el director ajusta.',[
+  ['settings',1,'Pares clave y valor.',[['cad_civil / cad_mercantil / cad_familiar',N,'Días de caducidad por materia'],['media / alta / urg',N,'Umbrales de prioridad'],['min_lado',N,'Píxeles mínimos de una foto'],['inhabiles',T,'Días inhábiles (fase 2: tabla propia)'],['whatsapp',T,'Número del despacho']]],
+  ['dias_inhabiles',0,'Días sin labores judiciales, con su fuente oficial.',[['fecha',F,'Clave'],['motivo',T,'Ej.: Vacaciones de diciembre'],['fuente',T,'Circular o artículo de ley'],['materia',T,'Todas o una en particular']]]
+ ]]
+];
+document.getElementById('dic').innerHTML = D.map(([dom, desc, ts]) => `<div class="dom"><h3 style="font-size:21px">${E(dom)}</h3><p class="mut">${E(desc)}</p><div class="tbls">${ts.map(([n, on, d, cols]) => `<div class="t${on ? '' : ' f2'}" id="t-${E(n)}"><div class="hd"><code style="font-size:16px">${E(n)}</code><span class="pill ${on ? 'on' : 'nx'}">${on ? 'En uso' : 'Fase 2'}</span></div><p>${E(d)}</p><table class="stack"><thead><tr><th>Campo</th><th>Tipo</th><th>Qué guarda</th></tr></thead><tbody>${cols.map(([c, t, x]) => `<tr><td><code>${E(c)}</code></td><td class="ty">${E(t)}</td><td>${E(x)}</td></tr>`).join('')}</tbody></table></div>`).join('')}</div></div>`).join('');
+}
+</script>
+</body>
+</html>
