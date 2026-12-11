@@ -1,0 +1,601 @@
+'use strict';
+/* CJA: API y reglas del despacho. La usan server.js (en tu computadora) y api/index.js (en Vercel). */
+process.env.TZ = process.env.CJA_TZ || 'America/Mexico_City';
+const fs = require('node:fs');
+const path = require('node:path');
+const crypto = require('node:crypto');
+const S = require('./public/shared.js');
+const { open, tempPass } = require('./db.js');
+const { storage } = require('./storage.js');
+
+const VERCEL = !!process.env.VERCEL;
+const DATA = path.resolve(process.env.DATA_DIR || path.join(__dirname, 'data'));
+const PUB = path.join(__dirname, 'public');
+const SECURE = VERCEL || process.env.COOKIE_SECURE === '1';
+/* Vercel acepta hasta 4.5 MB por envío: los archivos pueden pesar hasta 4 MB */
+const MAX_UPLOAD = 4 * 1024 * 1024;
+const SESSION_H = 12;
+const files = storage(DATA);
+
+/* ---------- Contraseñas y sesiones ---------- */
+const SC = { N: 16384, r: 8, p: 1 };
+function hashPass(p) { const salt = crypto.randomBytes(16); return 'scrypt$' + salt.toString('hex') + '$' + crypto.scryptSync(p, salt, 64, SC).toString('hex'); }
+function checkPass(p, stored) {
+ const [, s, h] = String(stored).split('$'); if (!s || !h) return false;
+ const x = crypto.scryptSync(String(p), Buffer.from(s, 'hex'), 64, SC), y = Buffer.from(h, 'hex');
+ return x.length === y.length && crypto.timingSafeEqual(x, y);
+}
+const DUMMY = hashPass(crypto.randomBytes(12).toString('hex'));
+const sha = s => crypto.createHash('sha256').update(s).digest('hex');
+
+/* La base de datos se abre una vez por instancia, en la primera solicitud */
+let db, opening;
+function ready() {
+ if (db) return Promise.resolve(db);
+ return opening ??= open({ dataDir: DATA, demo: process.argv.includes('--demo') || process.env.CJA_DEMO === '1', hash: hashPass })
+  .then(d => (db = d), e => { opening = null; throw e; });
+}
+const q = (sql, ...p) => db.all(sql, ...p);
+const q1 = (sql, ...p) => db.get(sql, ...p);
+const run = (sql, ...p) => db.run(sql, ...p);
+const ins = (sql, ...p) => db.ins(sql, ...p);
+const tx = fn => db.tx(fn);
+
+const cookie = (v, max) => `cja=${v}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${max}${SECURE ? '; Secure' : ''}`;
+async function newSession(res, uid) {
+ const t = crypto.randomBytes(32).toString('base64url');
+ await run('INSERT INTO sessions(token_hash,user_id,expires_at) VALUES(?,?,?)', sha(t), uid, Date.now() + SESSION_H * 3600e3);
+ res.setHeader('Set-Cookie', cookie(t, SESSION_H * 3600));
+}
+async function getUser(req) {
+ const m = /(?:^|;\s*)cja=([^;]+)/.exec(req.headers.cookie || ''); if (!m) return null;
+ const tok = sha(m[1]), s = await q1('SELECT * FROM sessions WHERE token_hash=?', tok);
+ if (!s || s.expires_at < Date.now()) { if (s) await run('DELETE FROM sessions WHERE token_hash=?', tok); return null; }
+ const u = await q1('SELECT id,username,email,name,role,client_id,must_change,active FROM users WHERE id=?', s.user_id);
+ if (!u || !u.active) return null;
+ u.tok = tok; return u;
+}
+const audit = (uid, accion, detalle, ip) => run('INSERT INTO audit(user_id,accion,detalle,ip) VALUES(?,?,?,?)', uid ?? null, accion, String(detalle || '').slice(0, 500), ip || '');
+
+/* ---------- Utilidades HTTP ---------- */
+class E extends Error { constructor(code, msg) { super(msg); this.code = code; } }
+const STAFF = ['director', 'abogado', 'pasante'], ALL = [...STAFF, 'cliente'], DIRABO = ['director', 'abogado'];
+function readBody(req, limit) {
+ return new Promise((ok, bad) => {
+  const chunks = []; let n = 0, over = false;
+  req.on('data', c => { if (over) return; n += c.length; if (n > limit) { over = true; bad(new E(413, 'El archivo es demasiado grande. El máximo es 4 MB.')); } else chunks.push(c); });
+  req.on('end', () => { if (!over) ok(Buffer.concat(chunks)); }); req.on('error', bad);
+ });
+}
+async function json(req) { const b = await readBody(req, 1e6); if (!b.length) return {}; try { return JSON.parse(b.toString('utf8')); } catch { throw new E(400, 'Datos inválidos.'); } }
+async function multipart(req) {
+ const m = /boundary=(?:"([^"]+)"|([^;]+))/i.exec(req.headers['content-type'] || ''); if (!m) throw new E(400, 'Formulario inválido.');
+ const buf = await readBody(req, MAX_UPLOAD + 256 * 1024), sep = Buffer.from('--' + (m[1] || m[2])), fields = {}, out = {};
+ let pos = buf.indexOf(sep);
+ while (pos !== -1) {
+  const start = pos + sep.length; if (buf.slice(start, start + 2).toString() === '--') break;
+  const he = buf.indexOf('\r\n\r\n', start); if (he === -1) break;
+  const head = buf.slice(start + 2, he).toString('utf8'), next = buf.indexOf(sep, he + 4); if (next === -1) break;
+  const data = buf.slice(he + 4, next - 2), name = /name="([^"]*)"/i.exec(head)?.[1], fn = /filename="([^"]*)"/i.exec(head)?.[1];
+  if (name) { if (fn !== undefined) { if (data.length) out[name] = { filename: fn, data }; } else fields[name] = data.toString('utf8'); }
+  pos = next;
+ }
+ return { fields, files: out };
+}
+function send(res, code, obj) { res.writeHead(code, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }); res.end(JSON.stringify(obj)); }
+const str = (v, max = 300) => String(v ?? '').trim().slice(0, max);
+const int = v => { const n = parseInt(v, 10); return Number.isFinite(n) ? n : null; };
+
+/* ---------- Configuración y reglas ---------- */
+async function cfg() {
+ const o = {}; for (const r of await q('SELECT k,v FROM settings')) o[r.k] = r.v;
+ return { cad_civil: +o.cad_civil, cad_mercantil: +o.cad_mercantil, cad_familiar: +o.cad_familiar, media: +o.media, alta: +o.alta, urg: +o.urg, min_lado: +o.min_lado, inhabiles: o.inhabiles || '', whatsapp: o.whatsapp || '' };
+}
+const CASE_SQL = `SELECT c.*, cl.name AS client, cl.phone AS client_phone, a.name AS abogado, p.name AS pasante FROM cases c
+ JOIN clients cl ON cl.id=c.client_id LEFT JOIN users a ON a.id=c.abogado_id LEFT JOIN users p ON p.id=c.pasante_id`;
+function scope(u, alias = 'c') { return u.role === 'pasante' ? [` AND (${alias}.abogado_id=? OR ${alias}.pasante_id=?)`, [u.id, u.id]] : u.role === 'cliente' ? [` AND ${alias}.client_id=?`, [u.client_id]] : ['', []]; }
+const byName = (a, b) => a.localeCompare(b, 'es', { sensitivity: 'base' });
+async function casesFor(u, extra = '', params = []) {
+ const [w, p] = scope(u), C = await cfg(), T = S.hoy();
+ const rows = await q(`${CASE_SQL} WHERE c.activo=1${w}${extra} ORDER BY cl.name, c.id`, ...p, ...params);
+ return rows.sort((a, b) => byName(a.client, b.client)).map(c => ({ ...c, ...S.niv(c, C, T) }));
+}
+async function caseFor(u, id) { const c = (await casesFor(u, ' AND c.id=?', [id]))[0]; if (!c) throw new E(404, 'Expediente no encontrado.'); return c; }
+async function clientVisible(u, id) {
+ if (!id) return false;
+ if (u.role === 'cliente') return u.client_id === id;
+ if (u.role === 'pasante') return !!await q1('SELECT 1 FROM cases WHERE client_id=? AND (abogado_id=? OR pasante_id=?)', id, u.id, u.id);
+ return !!await q1('SELECT 1 FROM clients WHERE id=?', id);
+}
+async function eventsFor(u, from, to) {
+ const [w, p] = scope(u);
+ const rows = await q(`SELECT e.*, c.client_id, c.exp, cl.name AS client FROM events e JOIN cases c ON c.id=e.case_id JOIN clients cl ON cl.id=c.client_id
+  WHERE c.activo=1 AND e.fecha BETWEEN ? AND ?${w} ORDER BY e.fecha, e.hora`, from, to, ...p);
+ const auto = (await casesFor(u)).filter(c => c.limite && c.limite >= from && c.limite <= to).map(c => ({ id: null, case_id: c.id, client_id: c.client_id, exp: c.exp, client: c.client, fecha: c.limite, hora: '', kind: 'caducidad', texto: 'Límite de caducidad si no hay promoción', auto: 1, hecho: 0 }));
+ return rows.concat(auto).sort((a, b) => (a.fecha + a.hora).localeCompare(b.fecha + b.hora));
+}
+
+/* ---------- Archivos ---------- */
+const clean = s => String(s).replace(/[\\/:*?"<>|\x00-\x1f]/g, ' ').replace(/\s+/g, ' ').replace(/^[.\s]+|[.\s]+$/g, '').slice(0, 90) || 'Documento';
+function sniff(b) {
+ if (b.slice(0, 5).toString('latin1') === '%PDF-') return ['application/pdf', '.pdf'];
+ if (b[0] === 0xFF && b[1] === 0xD8 && b[2] === 0xFF) return ['image/jpeg', '.jpg'];
+ if (b.length > 24 && b.slice(0, 8).equals(Buffer.from([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]))) return ['image/png', '.png'];
+ return null;
+}
+function dims(b, mime) {
+ try {
+  if (mime === 'image/png') return [b.readUInt32BE(16), b.readUInt32BE(20)];
+  if (mime === 'image/jpeg') {
+   let i = 2;
+   while (i < b.length - 9) {
+    if (b[i] !== 0xFF) { i++; continue; }
+    const m = b[i + 1];
+    if (m === 0xD8 || m === 0x01 || m === 0xFF || (m >= 0xD0 && m <= 0xD7)) { i += m === 0xFF ? 1 : 2; continue; }
+    if (m >= 0xC0 && m <= 0xCF && m !== 0xC4 && m !== 0xC8 && m !== 0xCC) return [b.readUInt16BE(i + 7), b.readUInt16BE(i + 5)];
+    i += 2 + b.readUInt16BE(i + 2);
+   }
+  }
+ } catch { /* archivo dañado */ }
+ return [null, null];
+}
+async function checkFile(f, legible) {
+ if (!f) throw new E(400, 'Elige un archivo.');
+ if (f.data.length > MAX_UPLOAD) throw new E(413, 'El archivo pesa más de 4 MB. Reduce su tamaño o divídelo en partes.');
+ const t = sniff(f.data);
+ if (!t) throw new E(415, 'Solo se aceptan archivos PDF, JPG o PNG. Si tu teléfono guarda las fotos en otro formato, súbela como captura o en PDF.');
+ const [w, h] = t[0] === 'application/pdf' ? [null, null] : dims(f.data, t[0]);
+ if (legible && t[0] !== 'application/pdf') {
+  const min = (await cfg()).min_lado || 800;
+  if (!w || !h) throw new E(422, 'No pudimos leer la imagen. Vuelve a tomar la foto o súbela en PDF.');
+  if (Math.min(w, h) < min) throw new E(422, `La foto es muy pequeña (${w} × ${h} píxeles) y no se alcanzaría a leer. Tómala de nuevo más de cerca, con buena luz, o súbela en PDF.`);
+  if (f.data.length < 15000) throw new E(422, 'La foto pesa muy poco y probablemente no se lea. Tómala de nuevo con buena luz o súbela en PDF.');
+ }
+ return { mime: t[0], ext: t[1], w, h };
+}
+/* Guarda el archivo como "<Documento> - <Cliente> - <fecha>" dentro de la carpeta del cliente */
+function store(clientName, carpeta, nombre, ext, buf, mime) {
+ const rel = [clean(clientName), ...carpeta.split('/').map(clean), `${clean(nombre)} - ${clean(clientName)} - ${S.hoy()}${ext}`].join('/');
+ return files.put(rel, buf, mime);
+}
+const expFolder = c => `Expediente ${String(c.exp).replace(/\//g, '-')} (${c.materia})`;
+const folderFor = tipo => tipo === 'Acuerdo escaneado' ? 'Acuerdos' : tipo === 'Promoción presentada' ? 'Promociones' : 'Notas y oficios';
+
+/* ---------- Rutas ---------- */
+const R = [];
+const route = (m, p, roles, fn) => R.push({ m, re: new RegExp('^' + p.replace(/:(\w+)/g, '(?<$1>\\d+)') + '$'), roles, fn });
+const pub = u => ({ id: u.id, username: u.username, email: u.email, name: u.name, role: u.role, client_id: u.client_id, must_change: !!u.must_change });
+const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+async function uniqUser(base) {
+ let b = S.validUser(base) ? base.toLowerCase() : (S.validUser('u' + base) ? 'u' + base.toLowerCase() : 'usuario'), u = b, n = 2;
+ while (await q1('SELECT 1 FROM users WHERE username=?', u)) u = b + n++;
+ return u;
+}
+async function checkUserFields(username, email) {
+ if (!S.validUser(username)) throw new E(400, 'El usuario debe tener de 3 a 40 letras sin acentos, números, punto, guion o guion bajo, sin espacios.');
+ if (await q1('SELECT 1 FROM users WHERE username=?', username)) throw new E(409, `El usuario “${username}” ya existe. Elige otro.`);
+ if (email && !EMAIL.test(email)) throw new E(400, 'El correo no es válido.');
+ if (email && await q1('SELECT 1 FROM users WHERE email=?', email)) throw new E(409, 'Ya existe una cuenta con ese correo.');
+}
+
+route('POST', '/api/login', null, async c => {
+ const b = await json(c.req), ident = str(b.usuario ?? b.email, 120).toLowerCase(), key = sha(ident + '|' + c.ip), now = Date.now();
+ const f = await q1('SELECT n,until FROM login_fails WHERE k=?', key);
+ if (f && f.until > now) throw new E(429, 'Demasiados intentos. Espera 15 minutos y vuelve a intentar.');
+ const u = ident ? await q1('SELECT * FROM users WHERE (username=? OR email=?) AND active=1', ident, ident) : null;
+ const ok = u ? checkPass(String(b.password || ''), u.pass_hash) : (checkPass('x', DUMMY), false);
+ if (!ok) {
+  const n = (f && f.until && f.until <= now ? 0 : f?.n || 0) + 1;
+  await run('INSERT INTO login_fails(k,n,until) VALUES(?,?,?) ON CONFLICT(k) DO UPDATE SET n=excluded.n, until=excluded.until', key, n, n >= 5 ? now + 15 * 60e3 : 0);
+  await audit(u?.id, 'login_fallido', ident, c.ip);
+  throw new E(401, 'Usuario o contraseña incorrectos.');
+ }
+ await run('DELETE FROM login_fails WHERE k=? OR (until>0 AND until<?)', key, now);
+ await run('DELETE FROM sessions WHERE expires_at<?', now);
+ await newSession(c.res, u.id); await audit(u.id, 'login', '', c.ip);
+ return pub(u);
+});
+route('POST', '/api/logout', ALL, async c => { await run('DELETE FROM sessions WHERE token_hash=?', c.u.tok); c.res.setHeader('Set-Cookie', cookie('', 0)); return { ok: true }; });
+route('GET', '/api/me', ALL, async c => ({ ...pub(c.u), client: c.u.client_id ? (await q1('SELECT name FROM clients WHERE id=?', c.u.client_id))?.name : null }));
+route('POST', '/api/password', ALL, async c => {
+ const b = await json(c.req), u = await q1('SELECT * FROM users WHERE id=?', c.u.id), nueva = String(b.nueva || '');
+ if (!checkPass(String(b.actual || ''), u.pass_hash)) throw new E(400, 'La contraseña actual no es correcta.');
+ if (nueva.length < 10) throw new E(400, 'La nueva contraseña debe tener al menos 10 caracteres.');
+ if (nueva === b.actual) throw new E(400, 'La nueva contraseña debe ser distinta de la actual.');
+ await run('UPDATE users SET pass_hash=?, must_change=0 WHERE id=?', hashPass(nueva), u.id);
+ await run('DELETE FROM sessions WHERE user_id=? AND token_hash<>?', u.id, c.u.tok);
+ await audit(u.id, 'cambio_contraseña', '', c.ip);
+ return { ok: true };
+});
+
+/* Usuarios: el director administra todo; el abogado puede dar acceso a clientes. */
+route('GET', '/api/team', STAFF, () => q("SELECT id,name,role FROM users WHERE active=1 AND role<>'cliente' ORDER BY role,name"));
+route('GET', '/api/users', ['director'], () => q('SELECT u.id,u.username,u.email,u.name,u.role,u.client_id,u.active,u.must_change,u.created_at,cl.name AS client FROM users u LEFT JOIN clients cl ON cl.id=u.client_id ORDER BY u.role,u.name'));
+route('POST', '/api/users', DIRABO, async c => {
+ const b = await json(c.req), role = str(b.role, 20), username = str(b.username, 40).toLowerCase(), email = str(b.email, 120).toLowerCase() || null, name = str(b.name, 120);
+ if (!ALL.includes(role)) throw new E(400, 'Rol inválido.');
+ if (c.u.role !== 'director' && role !== 'cliente') throw new E(403, 'Solo el director puede crear cuentas del equipo.');
+ if (!name) throw new E(400, 'Escribe el nombre.');
+ await checkUserFields(username, email);
+ const client_id = role === 'cliente' ? int(b.client_id) : null;
+ if (role === 'cliente' && !await q1('SELECT 1 FROM clients WHERE id=?', client_id)) throw new E(400, 'Elige el cliente.');
+ const temp = tempPass();
+ const id = await ins('INSERT INTO users(username,email,name,role,client_id,pass_hash,must_change) VALUES(?,?,?,?,?,?,1)', username, email, name, role, client_id, hashPass(temp));
+ await audit(c.u.id, 'crear_usuario', `${role} ${username}`, c.ip);
+ return { id, username, temp };
+});
+route('POST', '/api/users/:id/reset', ['director'], async c => {
+ const id = +c.params.id, u = await q1('SELECT * FROM users WHERE id=?', id); if (!u) throw new E(404, 'Usuario no encontrado.');
+ const temp = tempPass();
+ await run('UPDATE users SET pass_hash=?, must_change=1 WHERE id=?', hashPass(temp), id); await run('DELETE FROM sessions WHERE user_id=?', id);
+ await audit(c.u.id, 'restablecer_contraseña', u.username, c.ip);
+ return { username: u.username, temp };
+});
+route('POST', '/api/users/:id/active', ['director'], async c => {
+ const id = +c.params.id, b = await json(c.req);
+ if (id === c.u.id) throw new E(400, 'No puedes desactivar tu propia cuenta.');
+ await run('UPDATE users SET active=? WHERE id=?', b.active ? 1 : 0, id); if (!b.active) await run('DELETE FROM sessions WHERE user_id=?', id);
+ await audit(c.u.id, b.active ? 'activar_usuario' : 'desactivar_usuario', String(id), c.ip);
+ return { ok: true };
+});
+
+/* Clientes */
+route('GET', '/api/clients', STAFF, async c => {
+ const cs = await casesFor(c.u), ids = [...new Set(cs.map(x => x.client_id))];
+ const all = (c.u.role === 'pasante' ? await q(`SELECT * FROM clients WHERE id IN (${ids.map(() => '?').join(',') || 'NULL'})`, ...ids) : await q('SELECT * FROM clients')).sort((a, b) => byName(a.name, b.name));
+ const pend = Object.fromEntries((await q("SELECT client_id, COUNT(*) AS n FROM doc_requests WHERE estado='pendiente' GROUP BY client_id")).map(r => [r.client_id, r.n]));
+ const rev = Object.fromEntries((await q("SELECT client_id, COUNT(*) AS n FROM documents WHERE estado='en_revision' GROUP BY client_id")).map(r => [r.client_id, r.n]));
+ return all.map(cl => ({ ...cl, pendientes: pend[cl.id] || 0, revision: rev[cl.id] || 0, cases: cs.filter(x => x.client_id === cl.id).map(x => ({ id: x.id, exp: x.exp, materia: x.materia, etapa: x.etapa, lv: x.lv })) }));
+});
+route('GET', '/api/conflicts', DIRABO, async c => {
+ const u = new URL(c.req.url, 'http://x'), v = str(u.searchParams.get('contraparte'), 120), n = str(u.searchParams.get('nombre'), 120), out = [];
+ const m = (a, b) => { const w = S.norm(a).split(/\s+/).filter(x => x.length > 2); return w.length >= 2 && w.every(x => S.norm(b).includes(x)); };
+ const cls = await q('SELECT id,name FROM clients'), cs = await q('SELECT c.exp,c.contraparte,cl.name AS client FROM cases c JOIN clients cl ON cl.id=c.client_id');
+ if (v) { cls.forEach(x => { if (m(v, x.name)) out.push({ grave: 1, texto: `Posible conflicto de intereses: ${x.name} es cliente del despacho.` }); }); cs.forEach(x => { if (m(v, x.contraparte)) out.push({ grave: 0, texto: `Ya litigamos contra esta persona en el Exp. ${x.exp} (cliente ${x.client}).` }); }); }
+ if (n) cs.forEach(x => { if (m(n, x.contraparte)) out.push({ grave: 1, texto: `Posible conflicto de intereses: esta persona es contraparte de ${x.client} en el Exp. ${x.exp}.` }); });
+ return out;
+});
+/* Datos mínimos de un expediente. Sin radicar: basta tipo, rol del cliente, contraparte, fecha de inicio y abogado.
+   Radicado: además número y año del expediente y juzgado. */
+async function caseData(b, cur) {
+ const v = k => b[k] === undefined ? (cur ? cur[k] : undefined) : b[k], T = S.hoy(), out = {};
+ const radicado = b.radicado === undefined ? !!(cur && cur.exp_numero) : !!b.radicado;
+ out.rol_cliente = String(v('rol_cliente') || 'actor');
+ if (!S.ROLC[out.rol_cliente]) throw new E(400, 'Indica si el cliente es actor, demandado, promovente o tercero.');
+ out.contraparte = str(v('contraparte'), 160);
+ if (out.rol_cliente !== 'promovente' && !out.contraparte) throw new E(400, 'Escribe el nombre completo de la contraparte.');
+ out.fecha_inicio = str(v('fecha_inicio'), 10);
+ if (!S.validDate(out.fecha_inicio)) throw new E(400, 'Escribe la fecha de inicio del asunto con día, mes y año.');
+ if (out.fecha_inicio > T) throw new E(400, 'La fecha de inicio no puede ser posterior a hoy.');
+ out.abogado_id = int(v('abogado_id'));
+ if (!out.abogado_id || !await q1("SELECT 1 FROM users WHERE id=? AND role IN ('director','abogado') AND active=1", out.abogado_id)) throw new E(400, 'Elige el abogado responsable.');
+ out.pasante_id = int(v('pasante_id'));
+ if (out.pasante_id && !await q1("SELECT 1 FROM users WHERE id=? AND role='pasante' AND active=1", out.pasante_id)) throw new E(400, 'El pasante elegido no es válido.');
+ if (radicado) {
+  const y = +T.slice(0, 4);
+  out.exp_numero = int(v('exp_numero')); out.exp_anio = int(v('exp_anio'));
+  if (!out.exp_numero || out.exp_numero < 1 || out.exp_numero > 999999) throw new E(400, 'Escribe el número del expediente (solo números).');
+  if (!out.exp_anio || out.exp_anio < 1990 || out.exp_anio > y) throw new E(400, `El año del expediente debe estar entre 1990 y ${y}.`);
+  out.juzgado = str(v('juzgado'), 160);
+  if (!out.juzgado || out.juzgado === 'Por turnar') throw new E(400, 'Escribe el juzgado donde está radicado.');
+  out.exp = `${out.exp_numero}/${out.exp_anio}`;
+  const dup = await q1('SELECT 1 FROM cases WHERE exp_numero=? AND exp_anio=? AND juzgado=? AND activo=1 AND id<>?', out.exp_numero, out.exp_anio, out.juzgado, cur?.id ?? 0);
+  if (dup) throw new E(409, `Ya existe el expediente ${out.exp} en ${out.juzgado}.`);
+ } else { out.exp_numero = null; out.exp_anio = null; out.exp = 'Por asignar'; out.juzgado = 'Por turnar'; }
+ return out;
+}
+async function insertCase(client_id, tipo, d, uid) {
+ const cid = await ins('INSERT INTO cases(client_id,materia,via,exp,exp_numero,exp_anio,juzgado,contraparte,rol_cliente,fecha_inicio,abogado_id,pasante_id,etapa,ult_mov) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,0,?)',
+  client_id, tipo[0], tipo[1], d.exp, d.exp_numero, d.exp_anio, d.juzgado, d.contraparte, d.rol_cliente, d.fecha_inicio, d.abogado_id, d.pasante_id, d.fecha_inicio);
+ await run('INSERT INTO case_stages(case_id,etapa,fecha,user_id) VALUES(?,0,?,?)', cid, d.fecha_inicio, uid);
+ return cid;
+}
+route('POST', '/api/clients', DIRABO, async c => {
+ const b = await json(c.req), name = str(b.name, 120), tipo = S.TIPOS.find(t => t[1] === b.via);
+ if (name.split(/\s+/).length < 2) throw new E(400, 'Escribe el nombre completo del cliente.');
+ if (!tipo) throw new E(400, 'Elige el tipo de juicio.');
+ const email = str(b.email, 120).toLowerCase(), phone = str(b.phone, 40);
+ if (email && !EMAIL.test(email)) throw new E(400, 'El correo del cliente no es válido.');
+ if (!phone && !email) throw new E(400, 'Escribe al menos un medio de contacto: WhatsApp o correo.');
+ const d = await caseData(b, null);
+ let username = null;
+ if (b.crear_acceso) { username = str(b.username, 40).toLowerCase() || await uniqUser(S.userSugg(name)); await checkUserFields(username, null); }
+ return tx(async () => {
+  const id = await ins('INSERT INTO clients(name,phone,email,privacy_ok) VALUES(?,?,?,?)', name, phone, email, b.privacy_ok ? 1 : 0);
+  const cid = await insertCase(id, tipo, d, c.u.id);
+  const docs = Array.isArray(b.docs) ? b.docs : [];
+  for (const x of docs) if (!x.entregado && str(x.nombre)) await run('INSERT INTO doc_requests(client_id,case_id,nombre) VALUES(?,?,?)', id, cid, str(x.nombre, 120));
+  await run('INSERT INTO movements(case_id,fecha,tipo,texto,autor_id) VALUES(?,?,?,?,?)', cid, S.hoy(), 'Alta de cliente', `Alta para ${tipo[1].toLowerCase()}. Documentos pendientes: ${docs.filter(x => !x.entregado).length}.`, c.u.id);
+  let acceso = null;
+  if (username) { const temp = tempPass(); await run("INSERT INTO users(username,email,name,role,client_id,pass_hash,must_change) VALUES(?,?,?,'cliente',?,?,1)", username, null, name, id, hashPass(temp)); acceso = { username, temp }; }
+  if (b.privacy_ok) await run('INSERT INTO avisos(client_id,case_id,texto,autor_id) VALUES(?,?,?,?)', id, cid, `Hola ${name.split(' ')[0]}, te damos la bienvenida a CJA. Aquí verás cada avance de tu asunto, en palabras sencillas.`, c.u.id);
+  await audit(c.u.id, 'alta_cliente', name, c.ip);
+  return { id, case_id: cid, acceso };
+ });
+});
+route('GET', '/api/clients/:id', STAFF, async c => {
+ const id = +c.params.id; if (!await clientVisible(c.u, id)) throw new E(404, 'Cliente no encontrado.');
+ const client = await q1('SELECT * FROM clients WHERE id=?', id), cases = await casesFor(c.u, ' AND c.client_id=?', [id]);
+ for (const x of cases) {
+  x.movs = await q('SELECT m.*, u.name AS autor, d.nombre AS doc_nombre FROM movements m LEFT JOIN users u ON u.id=m.autor_id LEFT JOIN documents d ON d.id=m.document_id WHERE m.case_id=? ORDER BY m.fecha DESC, m.id DESC LIMIT 60', x.id);
+  x.events = await q('SELECT * FROM events WHERE case_id=? AND fecha>=? ORDER BY fecha,hora', x.id, S.addD(S.hoy(), -30));
+  x.avisos = await q('SELECT a.*, u.name AS autor FROM avisos a LEFT JOIN users u ON u.id=a.autor_id WHERE a.case_id=? ORDER BY a.id DESC LIMIT 30', x.id);
+  x.stages = await q('SELECT etapa,fecha FROM case_stages WHERE case_id=? ORDER BY etapa', x.id);
+  x.crono = await crono(x);
+ }
+ return {
+  client, cases,
+  documents: await q('SELECT d.id,d.nombre,d.carpeta,d.mime,d.size,d.estado,d.motivo,d.created_at,d.case_id,u.name AS subido_por,u.role AS subido_rol FROM documents d LEFT JOIN users u ON u.id=d.subido_por WHERE d.client_id=? ORDER BY d.carpeta,d.created_at DESC', id),
+  requests: await q("SELECT * FROM doc_requests WHERE client_id=? AND estado='pendiente' ORDER BY id", id),
+  accesos: await q("SELECT id,username,email,active,must_change FROM users WHERE client_id=? AND role='cliente'", id)
+ };
+});
+/* Cronología: todas las fechas del expediente en un solo listado, con año, mes y día como números */
+async function crono(x) {
+ const E2 = S.ETAPAS[x.materia] || [], rows = [];
+ const add = (fecha, tipo, texto, hora = '') => { if (S.validDate(fecha)) { const [anio, mes, dia] = fecha.split('-').map(Number); rows.push({ fecha, anio, mes, dia, hora, tipo, texto }); } };
+ add(x.fecha_inicio, 'Inicio', `Inicio del asunto (${S.ROLC[x.rol_cliente] || x.rol_cliente})`);
+ for (const s of await q('SELECT etapa,fecha FROM case_stages WHERE case_id=?', x.id)) if (E2[s.etapa] && s.etapa > 0) add(s.fecha, 'Etapa', `Inicia etapa ${s.etapa + 1}: ${E2[s.etapa][0]}`);
+ for (const m of await q('SELECT fecha,tipo,texto FROM movements WHERE case_id=? ORDER BY id', x.id)) add(m.fecha, m.tipo, m.texto);
+ for (const e of await q('SELECT fecha,hora,kind,texto,hecho FROM events WHERE case_id=? ORDER BY id', x.id)) add(e.fecha, (S.KIND[e.kind] || S.KIND.nota)[0], e.texto + (e.hecho ? ' (hecho)' : ''), e.hora);
+ if (x.limite) add(x.limite, 'Caducidad', 'Límite de caducidad si no hay promoción');
+ return rows.sort((a, b) => (a.fecha + a.hora).localeCompare(b.fecha + b.hora));
+}
+route('GET', '/api/cases/:id/cronologia.csv', STAFF, async c => {
+ const x = await caseFor(c.u, +c.params.id), cell = v => { const s = String(v ?? ''); return /[",\n;]/.test(s) || /^[=+\-@]/.test(s) ? `"${(/^[=+\-@]/.test(s) ? "'" : '') + s.replace(/"/g, '""')}"` : s; };
+ const csv = '﻿Año,Mes,Día,Hora,Tipo,Descripción\r\n' + (await crono(x)).map(r => [r.anio, r.mes, r.dia, r.hora, r.tipo, r.texto].map(cell).join(',')).join('\r\n') + '\r\n';
+ const name = `Cronologia ${x.client} Exp ${String(x.exp).replace(/\//g, '-')}.csv`;
+ await audit(c.u.id, 'exportar_cronologia', x.exp, c.ip);
+ c.res.writeHead(200, { 'Content-Type': 'text/csv; charset=utf-8', 'Cache-Control': 'no-store', 'Content-Disposition': `attachment; filename="${name.replace(/[^\x20-\x7e]/g, '_').replace(/"/g, '')}"; filename*=UTF-8''${encodeURIComponent(name)}` });
+ c.res.end(csv);
+ return undefined;
+});
+route('POST', '/api/clients/:id/cases', DIRABO, async c => {
+ const id = +c.params.id, b = await json(c.req); if (!await q1('SELECT 1 FROM clients WHERE id=?', id)) throw new E(404, 'Cliente no encontrado.');
+ const tipo = S.TIPOS.find(t => t[1] === b.via); if (!tipo) throw new E(400, 'Elige el tipo de juicio.');
+ const d = await caseData(b, null);
+ const cid = await tx(async () => { const cid = await insertCase(id, tipo, d, c.u.id); await run('INSERT INTO movements(case_id,fecha,tipo,texto,autor_id) VALUES(?,?,?,?,?)', cid, S.hoy(), 'Alta de expediente', `Nuevo asunto: ${tipo[1].toLowerCase()}.`, c.u.id); return cid; });
+ await audit(c.u.id, 'alta_expediente', `${d.exp} (${tipo[1]})`, c.ip);
+ return { id: cid };
+});
+route('PATCH', '/api/clients/:id', DIRABO, async c => {
+ const id = +c.params.id, b = await json(c.req), cl = await q1('SELECT * FROM clients WHERE id=?', id); if (!cl) throw new E(404, 'Cliente no encontrado.');
+ await run('UPDATE clients SET name=?, phone=?, email=?, privacy_ok=? WHERE id=?', str(b.name ?? cl.name, 120) || cl.name, str(b.phone ?? cl.phone, 40), str(b.email ?? cl.email, 120), b.privacy_ok === undefined ? cl.privacy_ok : b.privacy_ok ? 1 : 0, id);
+ await audit(c.u.id, 'editar_cliente', cl.name, c.ip); return { ok: true };
+});
+route('POST', '/api/clients/:id/requests', STAFF, async c => {
+ const id = +c.params.id, b = await json(c.req); if (!await clientVisible(c.u, id)) throw new E(404, 'Cliente no encontrado.');
+ const nombre = str(b.nombre, 120); if (!nombre) throw new E(400, 'Escribe qué documento se necesita.');
+ const case_id = int(b.case_id) && await q1('SELECT 1 FROM cases WHERE id=? AND client_id=?', int(b.case_id), id) ? int(b.case_id) : null;
+ await run('INSERT INTO doc_requests(client_id,case_id,nombre,nota) VALUES(?,?,?,?)', id, case_id, nombre, str(b.nota, 300));
+ const cl = await q1('SELECT name FROM clients WHERE id=?', id);
+ await run('INSERT INTO avisos(client_id,case_id,texto,autor_id) VALUES(?,?,?,?)', id, case_id, `Hola ${cl.name.split(' ')[0]}, para avanzar con tu asunto necesitamos este documento: ${nombre}. Puedes subirlo desde tu portal de CJA.`, c.u.id);
+ return { ok: true };
+});
+
+/* Expedientes */
+route('GET', '/api/cases', STAFF, c => casesFor(c.u));
+route('PATCH', '/api/cases/:id', DIRABO, async c => {
+ const x = await caseFor(c.u, +c.params.id), b = await json(c.req), et = b.etapa === undefined ? x.etapa : int(b.etapa), T = S.hoy();
+ if (et === null || et < 0 || et >= S.ETAPAS[x.materia].length) throw new E(400, 'Etapa inválida.');
+ const d = await caseData(b, x);
+ let ef = null;
+ if (et !== x.etapa) {
+  ef = str(b.etapa_fecha, 10) || T;
+  if (!S.validDate(ef) || ef > T) throw new E(400, 'La fecha en que inició la etapa debe ser una fecha válida, no posterior a hoy.');
+  if (ef < d.fecha_inicio) throw new E(400, 'La etapa no puede iniciar antes que el asunto.');
+ }
+ await tx(async () => {
+  await run('UPDATE cases SET exp=?, exp_numero=?, exp_anio=?, juzgado=?, contraparte=?, rol_cliente=?, fecha_inicio=?, via=?, etapa=?, abogado_id=?, pasante_id=?, activo=? WHERE id=?',
+   d.exp, d.exp_numero, d.exp_anio, d.juzgado, d.contraparte, d.rol_cliente, d.fecha_inicio, str(b.via ?? x.via, 160) || x.via, et, d.abogado_id, d.pasante_id, b.activo === false ? 0 : 1, x.id);
+  if (ef) await run('INSERT INTO case_stages(case_id,etapa,fecha,user_id) VALUES(?,?,?,?) ON CONFLICT(case_id,etapa) DO UPDATE SET fecha=excluded.fecha, user_id=excluded.user_id', x.id, et, ef, c.u.id);
+  await run('INSERT INTO case_stages(case_id,etapa,fecha,user_id) VALUES(?,0,?,?) ON CONFLICT(case_id,etapa) DO UPDATE SET fecha=excluded.fecha', x.id, d.fecha_inicio, c.u.id);
+ });
+ await audit(c.u.id, 'editar_expediente', d.exp, c.ip); return { ok: true };
+});
+route('POST', '/api/cases/:id/gestiones', STAFF, async c => {
+ const x = await caseFor(c.u, +c.params.id), { fields: f, files: fl } = await multipart(c.req), T = S.hoy();
+ const tipo = S.TIPOS_GESTION.includes(f.tipo) ? f.tipo : null, texto = str(f.texto, 4000);
+ if (!tipo) throw new E(400, 'Elige el tipo de gestión.');
+ if (!texto) throw new E(400, 'Escribe la nota o el texto del acuerdo.');
+ const file = fl.file ? await checkFile(fl.file, false) : null;
+ const evOk = f.ev_agendar === '1' && S.validDate(f.ev_fecha) && S.KIND[f.ev_kind] && f.ev_kind !== 'caducidad';
+ if (f.ev_agendar === '1' && !evOk) throw new E(400, 'Revisa la fecha que se va a agendar.');
+ const aviso = str(f.aviso_texto, 2000), carpeta = `${expFolder(x)}/${folderFor(tipo)}`;
+ const rel = file ? await store(x.client, carpeta, `${tipo} - Exp ${String(x.exp).replace(/\//g, '-')}`, file.ext, fl.file.data, file.mime) : null;
+ return tx(async () => {
+  let docId = null;
+  if (file) docId = await ins("INSERT INTO documents(client_id,case_id,nombre,carpeta,archivo,mime,size,ancho,alto,estado,subido_por) VALUES(?,?,?,?,?,?,?,?,?,'aceptado',?)", x.client_id, x.id, `${tipo} ${S.fN(T)}`, carpeta, rel, file.mime, fl.file.data.length, file.w, file.h, c.u.id);
+  await run('INSERT INTO movements(case_id,fecha,tipo,texto,autor_id,document_id) VALUES(?,?,?,?,?,?)', x.id, T, tipo, texto, c.u.id, docId);
+  if (S.REINICIA.includes(tipo)) await run('UPDATE cases SET ult_mov=? WHERE id=?', T, x.id);
+  if (evOk) await run('INSERT INTO events(case_id,fecha,hora,kind,texto,creado_por) VALUES(?,?,?,?,?,?)', x.id, f.ev_fecha, /^\d{2}:\d{2}$/.test(f.ev_hora || '') ? f.ev_hora : '', f.ev_kind, str(f.ev_texto, 200) || 'Seguimiento', c.u.id);
+  let estado = null, aviso_id = null;
+  if (aviso) { estado = c.u.role === 'pasante' ? 'pendiente' : 'publicado'; aviso_id = await ins('INSERT INTO avisos(client_id,case_id,texto,comentario,estado,autor_id) VALUES(?,?,?,?,?,?)', x.client_id, x.id, aviso, str(f.aviso_comentario, 1000), estado, c.u.id); }
+  await audit(c.u.id, 'gestion', `${x.exp}: ${tipo}`, c.ip);
+  return { ok: true, agendado: evOk ? f.ev_fecha : null, aviso: estado, aviso_id };
+ });
+});
+
+/* Calendario */
+route('GET', '/api/events', STAFF, c => {
+ const u = new URL(c.req.url, 'http://x'), from = u.searchParams.get('from'), to = u.searchParams.get('to');
+ if (!S.validDate(from) || !S.validDate(to)) throw new E(400, 'Rango de fechas inválido.');
+ return eventsFor(c.u, from, to);
+});
+route('POST', '/api/events', STAFF, async c => {
+ const b = await json(c.req), x = await caseFor(c.u, int(b.case_id));
+ if (!S.validDate(b.fecha) || !S.KIND[b.kind] || b.kind === 'caducidad') throw new E(400, 'Revisa la fecha y el tipo.');
+ const texto = str(b.texto, 200); if (!texto) throw new E(400, 'Escribe la descripción.');
+ await run('INSERT INTO events(case_id,fecha,hora,kind,texto,creado_por) VALUES(?,?,?,?,?,?)', x.id, b.fecha, /^\d{2}:\d{2}$/.test(b.hora || '') ? b.hora : '', b.kind, texto, c.u.id);
+ return { ok: true };
+});
+route('POST', '/api/events/:id/hecho', STAFF, async c => {
+ const e = await q1('SELECT * FROM events WHERE id=?', +c.params.id); if (!e) throw new E(404, 'Fecha no encontrada.'); await caseFor(c.u, e.case_id);
+ const b = await json(c.req); await run('UPDATE events SET hecho=? WHERE id=?', b.hecho === false ? 0 : 1, e.id); return { ok: true };
+});
+
+/* Avisos a clientes */
+route('GET', '/api/avisos', STAFF, c => {
+ const [w, p] = scope(c.u);
+ return q(`SELECT a.*, cl.name AS client, cl.phone, c.exp, u.name AS autor, v.name AS aprobo FROM avisos a JOIN clients cl ON cl.id=a.client_id
+  LEFT JOIN cases c ON c.id=a.case_id LEFT JOIN users u ON u.id=a.autor_id LEFT JOIN users v ON v.id=a.aprobado_por
+  WHERE 1=1${w} ORDER BY a.estado='pendiente' DESC, a.id DESC LIMIT 200`, ...p);
+});
+/* Solo sobre avisos de expedientes que la persona puede ver */
+async function avisoFor(u, id) {
+ const [w, p] = scope(u);
+ const a = await q1(`SELECT a.id FROM avisos a LEFT JOIN cases c ON c.id=a.case_id WHERE a.id=?${w}`, id, ...p);
+ if (!a) throw new E(404, 'Aviso no encontrado.');
+ return a;
+}
+route('POST', '/api/avisos/:id/aprobar', DIRABO, async c => { const a = await avisoFor(c.u, +c.params.id); await run("UPDATE avisos SET estado='publicado', aprobado_por=? WHERE id=?", c.u.id, a.id); await audit(c.u.id, 'aprobar_aviso', String(a.id), c.ip); return { ok: true }; });
+route('POST', '/api/avisos/:id/whatsapp', STAFF, async c => { const a = await avisoFor(c.u, +c.params.id); await run('UPDATE avisos SET whatsapp_abierto=1 WHERE id=?', a.id); return { ok: true }; });
+
+/* Documentos */
+route('POST', '/api/documents', ALL, async c => {
+ const { fields: f, files: fl } = await multipart(c.req), cli = c.u.role === 'cliente';
+ const client_id = cli ? c.u.client_id : int(f.client_id);
+ if (!await clientVisible(c.u, client_id)) throw new E(404, 'Cliente no encontrado.');
+ if (cli && f.confirm !== '1') throw new E(400, 'Confirma que revisaste que el documento se lee completo y claro.');
+ const req = int(f.request_id) ? await q1('SELECT * FROM doc_requests WHERE id=? AND client_id=?', int(f.request_id), client_id) : null;
+ const nombre = req ? req.nombre : str(f.nombre, 120);
+ if (!nombre) throw new E(400, 'Escribe qué documento es.');
+ const case_id = req?.case_id || int(f.case_id), x = case_id ? await q1('SELECT * FROM cases WHERE id=? AND client_id=?', case_id, client_id) : null;
+ const info = await checkFile(fl.file, true), client = (await q1('SELECT name FROM clients WHERE id=?', client_id)).name;
+ const carpeta = x && !cli && f.carpeta === 'expediente' ? `${expFolder(x)}/Documentos del cliente` : 'Documentación personal';
+ const rel = await store(client, carpeta, nombre, info.ext, fl.file.data, info.mime);
+ const id = await tx(async () => {
+  const id = await ins('INSERT INTO documents(client_id,case_id,request_id,nombre,carpeta,archivo,mime,size,ancho,alto,estado,subido_por) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)', client_id, x?.id ?? null, req?.id ?? null, nombre, carpeta, rel, info.mime, fl.file.data.length, info.w, info.h, cli ? 'en_revision' : 'aceptado', c.u.id);
+  if (req) await run("UPDATE doc_requests SET estado='recibido' WHERE id=?", req.id);
+  return id;
+ });
+ await audit(c.u.id, 'subir_documento', `${client}: ${nombre}`, c.ip);
+ return { id, estado: cli ? 'en_revision' : 'aceptado' };
+});
+route('GET', '/api/documents/:id/file', ALL, async c => {
+ const d = await q1('SELECT * FROM documents WHERE id=?', +c.params.id); if (!d || !await clientVisible(c.u, d.client_id)) throw new E(404, 'Documento no encontrado.');
+ if (c.u.role === 'cliente' && d.carpeta !== 'Documentación personal') throw new E(404, 'Documento no encontrado.');
+ const f = await files.open(d.archivo); if (!f) throw new E(404, 'El archivo no está disponible.');
+ await audit(c.u.id, 'ver_documento', d.nombre, c.ip);
+ const h = { 'Content-Type': d.mime, 'Cache-Control': 'private, no-store', 'Content-Disposition': `inline; filename="${f.name.replace(/[^\x20-\x7e]/g, '_').replace(/"/g, '')}"; filename*=UTF-8''${encodeURIComponent(f.name)}`, 'Content-Security-Policy': "default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; plugin-types application/pdf" };
+ if (f.size) h['Content-Length'] = f.size;
+ c.res.writeHead(200, h);
+ await new Promise((ok, bad) => { f.stream.on('error', bad); c.res.on('finish', ok); c.res.on('close', ok); f.stream.pipe(c.res); });
+ return undefined;
+});
+route('POST', '/api/documents/:id/revisar', STAFF, async c => {
+ const d = await q1('SELECT * FROM documents WHERE id=?', +c.params.id); if (!d || !await clientVisible(c.u, d.client_id)) throw new E(404, 'Documento no encontrado.');
+ const b = await json(c.req), estado = b.estado === 'aceptado' ? 'aceptado' : b.estado === 'ilegible' ? 'ilegible' : null, motivo = str(b.motivo, 300);
+ if (!estado) throw new E(400, 'Estado inválido.');
+ if (estado === 'ilegible' && !motivo) throw new E(400, 'Explica por qué no se lee, para que el cliente sepa qué corregir.');
+ await tx(async () => {
+  await run('UPDATE documents SET estado=?, motivo=? WHERE id=?', estado, estado === 'ilegible' ? motivo : '', d.id);
+  if (estado === 'ilegible') {
+   if (d.request_id) await run("UPDATE doc_requests SET estado='pendiente', nota=? WHERE id=?", motivo, d.request_id);
+   else await run('INSERT INTO doc_requests(client_id,case_id,nombre,nota) VALUES(?,?,?,?)', d.client_id, d.case_id, d.nombre, motivo);
+   const cl = await q1('SELECT name FROM clients WHERE id=?', d.client_id);
+   await run('INSERT INTO avisos(client_id,case_id,texto,autor_id) VALUES(?,?,?,?)', d.client_id, d.case_id, `Hola ${cl.name.split(' ')[0]}, el documento “${d.nombre}” que nos enviaste no se alcanza a leer bien (${motivo.toLowerCase()}). Por favor vuelve a subirlo desde tu portal.`, c.u.id);
+  }
+ });
+ await audit(c.u.id, 'revisar_documento', `${d.nombre}: ${estado}`, c.ip);
+ return { ok: true };
+});
+
+/* Portal del cliente */
+route('GET', '/api/portal', ['cliente'], async c => {
+ const id = c.u.client_id, T = S.hoy(), cases = await casesFor(c.u), C = await cfg();
+ for (const x of cases) {
+  x.proximo = (await q('SELECT fecha,hora,kind FROM events WHERE case_id=? AND fecha>=? AND hecho=0 ORDER BY fecha,hora', x.id, T)).filter(e => !S.INTERNOS.includes(e.kind))[0] || null;
+  x.avisos = await q("SELECT a.id,a.texto,a.comentario,a.created_at,u.name AS autor FROM avisos a LEFT JOIN users u ON u.id=a.autor_id WHERE a.case_id=? AND a.estado='publicado' ORDER BY a.id DESC LIMIT 50", x.id);
+  x.stages = await q('SELECT etapa,fecha FROM case_stages WHERE case_id=? ORDER BY etapa', x.id);
+  /* Al cliente solo se le envía lo mínimo necesario para entender su asunto */
+  for (const k of ['contraparte', 'pasante_id', 'abogado_id', 'pasante', 'client_phone', 'limite', 'rest', 'rule', 'sm', 'lv', 'ult_mov', 'activo', 'created_at', 'exp_numero', 'exp_anio']) delete x[k];
+ }
+ return {
+  client: await q1('SELECT id,name FROM clients WHERE id=?', id), cases,
+  generales: await q("SELECT id,texto,created_at FROM avisos WHERE client_id=? AND case_id IS NULL AND estado='publicado' ORDER BY id DESC LIMIT 20", id),
+  documents: await q("SELECT id,nombre,estado,motivo,created_at,mime FROM documents WHERE client_id=? AND carpeta='Documentación personal' ORDER BY id DESC", id),
+  requests: await q("SELECT id,nombre,nota FROM doc_requests WHERE client_id=? AND estado='pendiente' ORDER BY id", id),
+  whatsapp: C.whatsapp, min_lado: C.min_lado, max_mb: MAX_UPLOAD / 1048576
+ };
+});
+
+/* Panel */
+route('GET', '/api/panel', STAFF, async c => {
+ const T = S.hoy(), cs = await casesFor(c.u), ev = (await eventsFor(c.u, T, S.addD(T, 7))).filter(e => !e.hecho), [w, p] = scope(c.u);
+ return {
+  hoy: T, activos: cs.length, altas: cs.filter(x => x.lv >= 2).length,
+  terminos: ev.filter(e => ['termino', 'caducidad', 'baja'].includes(e.kind)).length,
+  prioridades: cs.sort((a, b) => b.lv - a.lv || b.sm - a.sm).slice(0, 8),
+  eventos: ev,
+  revision: await q(`SELECT d.id,d.nombre,d.created_at,d.mime,d.client_id,cl.name AS client FROM documents d JOIN clients cl ON cl.id=d.client_id WHERE d.estado='en_revision'${c.u.role === 'pasante' ? ' AND d.client_id IN (SELECT client_id FROM cases c WHERE 1=1' + w + ')' : ''} ORDER BY d.id`, ...(c.u.role === 'pasante' ? p : [])),
+  avisosPend: (await q1(`SELECT COUNT(*) AS n FROM avisos a LEFT JOIN cases c ON c.id=a.case_id WHERE a.estado='pendiente'${w}`, ...p)).n,
+  actividad: await q(`SELECT m.fecha,m.tipo,m.texto,u.name AS autor,c.exp,c.client_id,cl.name AS client FROM movements m JOIN cases c ON c.id=m.case_id JOIN clients cl ON cl.id=c.client_id LEFT JOIN users u ON u.id=m.autor_id WHERE c.activo=1${w} ORDER BY m.id DESC LIMIT 8`, ...p)
+ };
+});
+
+/* Ajustes y bitácora */
+route('GET', '/api/settings', STAFF, async () => ({ ...await cfg(), max_mb: MAX_UPLOAD / 1048576 }));
+route('PUT', '/api/settings', ['director'], async c => {
+ const b = await json(c.req), set = (v, k) => run('UPDATE settings SET v=? WHERE k=?', v, k);
+ const nums = ['cad_civil', 'cad_mercantil', 'cad_familiar', 'media', 'alta', 'urg', 'min_lado'];
+ for (const k of nums) if (b[k] !== undefined) { const n = int(b[k]); if (n === null || n < 0 || n > 3650) throw new E(400, 'Revisa los números.'); }
+ await tx(async () => {
+  for (const k of nums) if (b[k] !== undefined) await set(String(int(b[k])), k);
+  if (b.inhabiles !== undefined) await set([...S.inhSet(b.inhabiles)].sort().join('\n'), 'inhabiles');
+  if (b.whatsapp !== undefined) await set(str(b.whatsapp, 30), 'whatsapp');
+ });
+ await audit(c.u.id, 'ajustes', '', c.ip); return { ...await cfg(), max_mb: MAX_UPLOAD / 1048576 };
+});
+route('GET', '/api/audit', ['director'], () => q('SELECT a.*, u.name FROM audit a LEFT JOIN users u ON u.id=a.user_id ORDER BY a.id DESC LIMIT 300'));
+route('GET', '/api/salud', null, async () => ({ ok: true, base: db.kind, documentos: files.kind }));
+
+/* ---------- Atención de solicitudes ---------- */
+const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon', '.webmanifest': 'application/manifest+json' };
+const CSP = "default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'; object-src 'none'";
+function headers(res) {
+ res.setHeader('X-Content-Type-Options', 'nosniff');
+ res.setHeader('Referrer-Policy', 'same-origin');
+ res.setHeader('X-Frame-Options', 'DENY');
+ res.setHeader('Permissions-Policy', 'camera=(self), microphone=(), geolocation=()');
+ if (SECURE) res.setHeader('Strict-Transport-Security', 'max-age=31536000');
+}
+/* En Vercel los archivos de public/ los sirve su red; esto solo se usa en tu computadora */
+function serveStatic(req, res) {
+ let p;
+ try { p = decodeURIComponent(new URL(req.url, 'http://x').pathname); } catch { p = '/'; }
+ if (p === '/' || !path.extname(p)) p = '/index.html';
+ const f = path.resolve(PUB, '.' + p);
+ if (!f.startsWith(PUB + path.sep) || !fs.existsSync(f) || !fs.statSync(f).isFile()) { res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' }); return res.end('No encontrado'); }
+ res.writeHead(200, { 'Content-Type': MIME[path.extname(f)] || 'application/octet-stream', 'Cache-Control': 'no-cache', 'Content-Security-Policy': CSP });
+ fs.createReadStream(f).pipe(res);
+}
+const clientIp = req => (VERCEL && String(req.headers['x-forwarded-for'] || '').split(',')[0].trim()) || req.socket?.remoteAddress || '';
+
+async function handler(req, res) {
+ headers(res);
+ const url = new URL(req.url, 'http://x'), ip = clientIp(req);
+ if (!url.pathname.startsWith('/api/')) return req.method === 'GET' ? serveStatic(req, res) : send(res, 405, { error: 'Método no permitido.' });
+ try {
+  if (req.method !== 'GET' && req.headers['x-cja'] !== '1') throw new E(403, 'Solicitud no permitida.');
+  const o = req.headers.origin, host = req.headers['x-forwarded-host'] || req.headers.host;
+  if (o && req.method !== 'GET' && new URL(o).host !== host) throw new E(403, 'Origen no permitido.');
+  const r = R.find(x => x.m === req.method && x.re.test(url.pathname)); if (!r) throw new E(404, 'Ruta no encontrada.');
+  await ready();
+  const c = { req, res, ip, params: r.re.exec(url.pathname).groups || {} };
+  if (r.roles) {
+   c.u = await getUser(req); if (!c.u) throw new E(401, 'Inicia sesión para continuar.');
+   if (c.u.must_change && !['/api/me', '/api/password', '/api/logout'].includes(url.pathname)) throw new E(403, 'Primero cambia tu contraseña temporal.');
+   if (!r.roles.includes(c.u.role)) throw new E(403, 'No tienes permiso para esta acción.');
+  }
+  const out = await r.fn(c);
+  if (out !== undefined && !res.headersSent) send(res, 200, out);
+ } catch (e) {
+  if (!(e instanceof E)) console.error(e);
+  const code = e instanceof E ? e.code : e.public ? 503 : 500;
+  if (!res.headersSent) send(res, code, { error: e instanceof E || e.public ? e.message : 'Ocurrió un error en el servidor.' });
+  else res.destroy();
+ }
+}
+
+module.exports = { handler, ready };

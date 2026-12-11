@@ -79,11 +79,11 @@ footer{padding:40px 0 56px;color:var(--mut);font-size:14px}
  <div class="hg"><div>
  <span class="tag"><b>CJA</b> Control jurídico del despacho · Base de datos</span>
  <h1>Todo en CJA gira alrededor del expediente</h1>
- <p class="lead">Hoy la aplicación guarda todo en 12 tablas de un solo archivo (<code>data/cja.db</code>) y los documentos en carpetas con el nombre de cada cliente. Para la fase 2 se agregan 13 tablas: recursos, oficios y exhortos, ruta de juzgados, promociones sugeridas, cobranza y envíos automáticos por WhatsApp. Antes de construirlas hay cuatro decisiones que tomar.</p>
+ <p class="lead">Hoy la aplicación guarda todo en 13 tablas de una base PostgreSQL (Neon, en Vercel) y los documentos en un almacenamiento privado (Vercel Blob), ordenados con el nombre de cada cliente. Para la fase 2 se agregan 13 tablas: recursos, oficios y exhortos, ruta de juzgados, promociones sugeridas, cobranza y envíos automáticos por WhatsApp. Antes de construirlas hay cuatro decisiones que tomar.</p>
  </div><div class="kp">
-  <div><b>12</b><span>tablas en uso hoy (versión 2 de la base)</span></div>
+  <div><b>13</b><span>tablas en uso hoy (PostgreSQL)</span></div>
   <div><b class="a">13</b><span>tablas nuevas para la fase 2</span></div>
-  <div><b>1</b><span>archivo de base de datos, más la carpeta de documentos</span></div>
+  <div><b>0</b><span>documentos con enlace público: todos en almacenamiento privado</span></div>
   <div><b>0</b><span>borrados físicos: los asuntos se archivan</span></div>
  </div></div>
 </div></header>
@@ -179,8 +179,8 @@ footer{padding:40px 0 56px;color:var(--mut);font-size:14px}
  <h2>Cuatro decisiones antes de la fase 2</h2>
  <div class="dec">
   <div class="k"><h3>1. Contrapartes y juzgados como catálogos</h3><p>Hoy son texto libre dentro del expediente. Con las tablas <code>partes</code> y <code>juzgados</code>, la revisión de conflictos de intereses encuentra nombres en cualquier rol y se pueden sacar reportes por juzgado.</p><p class="r">Recomendado: sí.</p></div>
-  <div class="k"><h3>2. Seguir con SQLite</h3><p>SQLite basta para un despacho que trabaja desde un servidor, aunque lo usen decenas de personas a la vez. PostgreSQL solo conviene si se ponen varios servidores o si el hosting ofrece respaldos administrados.</p><p class="r">Recomendado: SQLite en la fase 2.</p></div>
-  <div class="k"><h3>3. Dónde viven los datos</h3><p>La carpeta <code>data/</code> no debe quedar en OneDrive: la sincronización puede dañar la base de datos abierta y sube documentos confidenciales. Debe ir en el servidor, con un respaldo diario cifrado fuera de él.</p><p class="r">Recomendado: servidor más respaldo diario.</p></div>
+  <div class="k"><h3>2. PostgreSQL en Vercel (decidido)</h3><p>Vercel no tiene un disco permanente, así que la base de datos vive en Postgres administrado (Neon) y los documentos en Vercel Blob privado. En la computadora se usa PGlite, el mismo Postgres, para probar sin servicios externos.</p><p class="r">Hecho: Postgres en línea y en local.</p></div>
+  <div class="k"><h3>3. Respaldos y plan</h3><p>Neon permite volver a un momento anterior según el plan contratado, y Vercel Blob gratuito incluye 1 GB. Para uso real conviene contratar planes con más historial de restauración y espacio, y exportar un respaldo periódico fuera de Vercel.</p><p class="r">Recomendado: plan de pago y respaldo mensual.</p></div>
   <div class="k"><h3>4. Plazos y días inhábiles oficiales</h3><p>Los plazos de caducidad (civil 180 y mercantil 120 días) y los umbrales de prioridad son valores de partida. La tabla <code>dias_inhabiles</code> guardará la fuente de cada fecha (circular o ley) para que el cómputo se pueda revisar.</p><p class="r">Pendiente: confirmación del despacho.</p></div>
  </div>
 </section>
@@ -214,7 +214,7 @@ footer{padding:40px 0 56px;color:var(--mut);font-size:14px}
   <li><b>Todo queda en la bitácora.</b> Entradas, intentos fallidos, altas, cambios, revisiones de documentos y cada documento consultado.</li>
   <li><b>Los archivos se validan por su contenido.</b> Se aceptan PDF, JPG y PNG reales; el nombre en disco lo pone el servidor (<code>Documento - Cliente - fecha</code>), nunca el usuario.</li>
   <li><b>Al cliente solo le llega lo mínimo.</b> Su portal no recibe la contraparte, las notas internas, las tareas ni el cómputo de caducidad.</li>
-  <li><b>Los cambios de estructura se aplican con migraciones numeradas.</b> La base va en la versión 2: acceso con usuario, datos mínimos del expediente y fechas por etapa. Antes de cada migración se respalda <code>cja.db</code> en <code>respaldo-antes-de-version-N.db</code>.</li>
+  <li><b>Los cambios de estructura se aplican con migraciones numeradas.</b> Cada una corre dentro de una transacción (si falla, no se aplica nada) y con un candado para que solo una instancia de Vercel la ejecute.</li>
   <li><b>Hay pruebas automáticas.</b> <code>node --test</code> comprueba que un cliente no ve a otro, que el pasante solo ve lo asignado y que el expediente exige sus datos mínimos.</li>
  </ul>
 </section>
@@ -259,6 +259,7 @@ const D = [
  ['Acceso y bitácora','Quién entra, qué puede ver y qué hizo.',[
   ['users',1,'Cuentas de director, abogados, pasantes y clientes. Se entra con usuario (o correo) y contraseña.',[['id',N,'Clave'],['username',T,'Usuario de acceso, único, sin espacios'],['email',T,'Correo, opcional y único'],['name',T,'Nombre'],['role',T,'director, abogado, pasante o cliente'],['client_id',R('clients'),'Solo en cuentas de cliente'],['pass_hash',T,'Huella scrypt de la contraseña'],['must_change',B,'Debe cambiar la contraseña temporal'],['active',B,'0 = cuenta desactivada'],['created_at',F,'Alta']]],
   ['sessions',1,'Sesiones abiertas (12 horas).',[['token_hash',T,'Huella SHA-256 del token de la cookie (clave)'],['user_id',R('users'),'Usuario'],['expires_at',N,'Vencimiento']]],
+  ['login_fails',1,'Intentos fallidos de entrada. Tras 5 seguidos se bloquea 15 minutos, en todas las instancias de Vercel.',[['k',T,'Huella del usuario y la dirección IP (clave)'],['n',N,'Intentos fallidos seguidos'],['until',N,'Hasta cuándo dura el bloqueo']]],
   ['audit',1,'Bitácora de entradas, cambios y documentos consultados.',[['id',N,'Clave'],['user_id',R('users'),'Quién'],['accion',T,'login, alta_cliente, ver_documento…'],['detalle',T,'Sobre qué'],['ip',T,'Desde dónde'],['created_at',F,'Cuándo']]]
  ]],
  ['Configuración','Reglas de cómputo que el director ajusta.',[

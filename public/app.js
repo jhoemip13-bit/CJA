@@ -334,7 +334,7 @@ async function saveG() {
  const cid = +val('gC'), fd = new FormData(), file = $('#gF').files[0];
  if (!val('gX')) throw new Error('Escribe la nota o el texto del acuerdo.');
  fd.append('tipo', val('gT')); fd.append('texto', val('gX'));
- if (file) { if (file.size > 15 * 1024 * 1024) throw new Error('El archivo pesa más de 15 MB.'); fd.append('file', file); }
+ if (file) { const f2 = await fitFile(file); fd.append('file', f2, f2.name); }
  if (chk('gA')) { if (!val('gEF')) throw new Error('Escribe la fecha que se va a agendar.'); fd.append('ev_agendar', '1'); fd.append('ev_fecha', val('gEF')); fd.append('ev_hora', val('gEH')); fd.append('ev_kind', val('gEK')); fd.append('ev_texto', val('gET') || 'Seguimiento'); }
  if (chk('gM') && val('gMT')) { fd.append('aviso_texto', val('gMT')); fd.append('aviso_comentario', val('gMC')); }
  const r = await api(`/api/cases/${cid}/gestiones`, { method: 'POST', form: fd }), c = CASES.find(x => x.id === cid);
@@ -348,9 +348,33 @@ async function saveG() {
 }
 
 /* ---------- Documentos ---------- */
+/* Cada envío puede pesar hasta 4 MB. Las fotos más pesadas se reducen aquí, en el teléfono o la computadora,
+   sin bajar del tamaño mínimo para que se lean; los PDF no se pueden reducir y hay que dividirlos. */
+const MAXB = 4 * 1024 * 1024;
+const isPdf = f => /pdf$/i.test(f.type) || /\.pdf$/i.test(f.name);
+const PDF_BIG = 'El PDF pesa más de 4 MB. Divídelo en partes o escanéalo otra vez en blanco y negro, a 200 ppp.';
+function loadImg(file) { return new Promise((ok, bad) => { const u = URL.createObjectURL(file), i = new Image(); i.onload = () => ok(i); i.onerror = () => bad(new Error('No pudimos abrir la imagen. Vuelve a tomar la foto o súbela en PDF.')); i.src = u; }); }
+async function shrink(file, img) {
+ const w = img.naturalWidth, h = img.naturalHeight, minNeed = Math.max(MINL, 1200) / Math.min(w, h);
+ for (const side of [3200, 2600, 2200, 1800]) {
+  const k = Math.min(1, Math.max(side / Math.max(w, h), minNeed)), cv = document.createElement('canvas');
+  cv.width = Math.round(w * k); cv.height = Math.round(h * k);
+  const g = cv.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, cv.width, cv.height); g.drawImage(img, 0, 0, cv.width, cv.height);
+  for (const qy of [0.88, 0.8, 0.72]) {
+   const b = await new Promise(r => cv.toBlob(r, 'image/jpeg', qy));
+   if (b && b.size <= MAXB) return new File([b], file.name.replace(/\.\w+$/, '') + '.jpg', { type: 'image/jpeg' });
+  }
+ }
+ throw new Error('No pudimos reducir la foto lo suficiente. Súbela en PDF o tómala con menor resolución.');
+}
+async function fitFile(file) {
+ if (file.size <= MAXB) return file;
+ if (isPdf(file)) throw new Error(PDF_BIG);
+ return shrink(file, await loadImg(file));
+}
 function openUp(o) {
  UP = { ...o, ok: false };
- const tips = `<div class="tips"><b>Para que podamos leerlo:</b><ul><li>Toma la foto con buena luz, de frente, sin sombras ni reflejos.</li><li>Que se vea el documento completo, con sus cuatro esquinas.</li><li>Antes de enviarla, haz zoom y revisa que las letras se lean.</li><li>Si tiene varias hojas o dos caras, de preferencia súbelo en un solo PDF.</li><li>Formatos: PDF, JPG o PNG, hasta 15 MB.</li></ul></div>`;
+ const tips = `<div class="tips"><b>Para que podamos leerlo:</b><ul><li>Toma la foto con buena luz, de frente, sin sombras ni reflejos.</li><li>Que se vea el documento completo, con sus cuatro esquinas.</li><li>Antes de enviarla, haz zoom y revisa que las letras se lean.</li><li>Si tiene varias hojas o dos caras, de preferencia súbelo en un solo PDF.</li><li>Formatos: PDF, JPG o PNG. Los PDF, hasta 4 MB; las fotos más pesadas se reducen solas al enviarlas.</li></ul></div>`;
  modal(`${head(o.nombre ? 'Subir: ' + esc(o.nombre) : 'Subir documento')}
  ${o.nota ? `<div class="warn bad">El documento anterior no se leía: ${esc(o.nota)}. Por favor envíalo otra vez.</div>` : ''}
  ${o.nombre ? '' : `<label for="uN">¿Qué documento es?</label><input id="uN" type="text" list="uL" placeholder="Ej.: Acta de nacimiento"><datalist id="uL">${[...new Set(Object.values(S.DOCS).flat())].map(x => `<option value="${esc(x)}">`).join('')}</datalist>`}
@@ -361,26 +385,29 @@ function openUp(o) {
 }
 function upState() { const b = $('#uS'); if (b) b.disabled = !(UP?.ok && chk('uK')); }
 function upFile() {
- const f = $('#uF').files[0], P = $('#uP'); UP.ok = false; P.innerHTML = ''; $('#uE').textContent = '';
+ const f = $('#uF').files[0], P = $('#uP'); UP.ok = false; UP.file = null; P.innerHTML = ''; $('#uE').textContent = '';
  if (!f) return upState();
  const okType = /\.(pdf|jpe?g|png)$/i.test(f.name) || ['application/pdf', 'image/jpeg', 'image/png'].includes(f.type);
  if (!okType) { P.innerHTML = '<div class="warn bad">Ese formato no se acepta. Sube un PDF, JPG o PNG.</div>'; return upState(); }
- if (f.size > 15 * 1024 * 1024) { P.innerHTML = '<div class="warn bad">El archivo pesa más de 15 MB. Reduce su tamaño o divídelo.</div>'; return upState(); }
- if (/pdf$/i.test(f.type) || /\.pdf$/i.test(f.name)) { P.innerHTML = `<div class="okb">PDF listo: ${esc(f.name)} (${(f.size / 1048576).toFixed(1)} MB). Ábrelo antes de enviarlo y revisa que todas las hojas se lean.</div>`; UP.ok = true; return upState(); }
- const url = URL.createObjectURL(f), img = new Image();
- img.onload = () => {
+ if (isPdf(f)) {
+  if (f.size > MAXB) { P.innerHTML = `<div class="warn bad">${PDF_BIG}</div>`; return upState(); }
+  P.innerHTML = `<div class="okb">PDF listo: ${esc(f.name)} (${(f.size / 1048576).toFixed(1)} MB). Ábrelo antes de enviarlo y revisa que todas las hojas se lean.</div>`; UP.ok = true; UP.file = f; return upState();
+ }
+ loadImg(f).then(async img => {
   const w = img.naturalWidth, h = img.naturalHeight, small = Math.min(w, h) < MINL;
-  P.innerHTML = `<div class="prev"><img src="${url}" alt="Vista previa del documento"><div>${small ? `<div class="warn bad" style="margin-top:0">La foto es muy pequeña (${w} × ${h} píxeles) y no se alcanzaría a leer. Tómala otra vez más de cerca o súbela en PDF.</div>` : `<div class="okb" style="margin-top:0">Tamaño adecuado (${w} × ${h} píxeles).</div><p class="sm">Revisa en la vista previa que no esté borrosa, cortada ni con reflejos.</p>`}</div></div>`;
-  UP.ok = !small; upState();
- };
- img.onerror = () => { P.innerHTML = '<div class="warn bad">No pudimos abrir la imagen. Vuelve a tomar la foto o súbela en PDF.</div>'; upState(); };
- img.src = url;
+  let out = f, nota = '';
+  if (!small && f.size > MAXB) { out = await shrink(f, img); nota = `<p class="sm">La foto pesaba ${(f.size / 1048576).toFixed(1)} MB; se enviará reducida a ${(out.size / 1048576).toFixed(1)} MB, conservando la nitidez para leerla.</p>`; }
+  if ($('#uF')?.files[0] !== f) return;
+  P.innerHTML = `<div class="prev"><img src="${img.src}" alt="Vista previa del documento"><div>${small ? `<div class="warn bad" style="margin-top:0">La foto es muy pequeña (${w} × ${h} píxeles) y no se alcanzaría a leer. Tómala otra vez más de cerca o súbela en PDF.</div>` : `<div class="okb" style="margin-top:0">Tamaño adecuado (${w} × ${h} píxeles).</div><p class="sm">Revisa en la vista previa que no esté borrosa, cortada ni con reflejos.</p>${nota}`}</div></div>`;
+  UP.ok = !small; UP.file = small ? null : out; upState();
+ }, e => { P.innerHTML = `<div class="warn bad">${esc(e.message)}</div>`; upState(); });
 }
 async function saveUp() {
  const fd = new FormData(), f = $('#uF').files[0];
  if (!f) throw new Error('Elige un archivo.');
  if (!UP.nombre && !val('uN')) throw new Error('Escribe qué documento es.');
- fd.append('file', f); fd.append('confirm', chk('uK') ? '1' : '0');
+ if (!UP.file) throw new Error('Espera a que se revise el archivo.');
+ fd.append('file', UP.file, UP.file.name); fd.append('confirm', chk('uK') ? '1' : '0');
  if (UP.request_id) fd.append('request_id', UP.request_id);
  if (!UP.nombre) fd.append('nombre', val('uN'));
  if (UP.client_id) fd.append('client_id', UP.client_id);

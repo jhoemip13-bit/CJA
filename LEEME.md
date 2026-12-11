@@ -1,44 +1,80 @@
 # CJA: control jurídico del despacho
 
-Aplicación web para el despacho: director, abogados, pasantes y clientes entran con su propio correo y contraseña. Todo se guarda en una base de datos (SQLite) y los documentos quedan en carpetas con el nombre de cada cliente.
+Aplicación web para el despacho: director, abogados, pasantes y clientes entran con su propio usuario y contraseña. Todo se guarda en una base de datos PostgreSQL y los documentos quedan guardados con el nombre de cada cliente.
 
-## Requisitos
+Funciona en dos lugares con el mismo código:
 
-- Node.js 22.13 o más reciente (no necesita instalar paquetes adicionales).
+| | Base de datos | Documentos |
+|---|---|---|
+| **Vercel** (en línea) | Postgres en la nube (Neon) | Vercel Blob privado |
+| **Tu computadora** (pruebas) | PGlite: el mismo Postgres, guardado en `data/pg` | Carpeta `data/documentos` |
 
-## Arrancar
+## Publicar en Vercel
+
+El proyecto ya está conectado a GitHub: cada `git push` a `main` publica una versión nueva. La primera vez hay que conectar tres cosas en el panel de Vercel (proyecto → **Storage** y **Settings**):
+
+1. **Base de datos.** Storage → Create Database → **Neon (Postgres)** → conéctala al proyecto. Vercel agrega sola la variable `DATABASE_URL`.
+2. **Documentos.** Storage → Create → **Blob** → acceso **Private** → conéctalo al proyecto. Vercel agrega solas las variables del almacenamiento. Con acceso privado ningún documento tiene enlace público: solo se abren desde CJA, con sesión iniciada y permiso.
+3. **Contraseña inicial del director.** Settings → Environment Variables → agrega `DIRECTOR_PASSWORD` con una contraseña temporal de al menos 10 caracteres. Opcional: `DIRECTOR_USER` (por defecto `director`).
+
+Después, en **Deployments**, vuelve a publicar la última versión (**Redeploy**) para que tome las variables. Entra con el usuario `director` y esa contraseña: la app pedirá cambiarla. Ya cambiada, puedes borrar `DIRECTOR_PASSWORD` de Vercel.
+
+Para revisar que todo quedó conectado abre `https://<tu-proyecto>.vercel.app/api/salud`: debe decir `"base":"postgres"` y `"documentos":"blob"`.
+
+Si algo falta, la pantalla de inicio de sesión dice qué conectar.
+
+### Datos de ejemplo en Vercel (opcional)
+
+Para probar con datos ficticios agrega `CJA_DEMO=1` y `DEMO_PASSWORD` (al menos 10 caracteres; todas las cuentas de ejemplo usan esa contraseña): `drios`, `mherrera`, `snavarro`, `dparedes`, `mflopez`, `agomez`. Úsalo solo en una base de prueba: los datos de ejemplo no se borran solos.
+
+### Límites de Vercel
+
+- Cada archivo puede pesar hasta **4 MB** (Vercel no acepta envíos de más de 4.5 MB). Las fotos más pesadas se reducen solas en el teléfono o la computadora antes de enviarse, sin bajar del tamaño mínimo para que se lean. Los PDF de más de 4 MB hay que dividirlos o escanearlos en blanco y negro a 200 ppp.
+- En el plan gratuito, Vercel Blob incluye 1 GB de documentos y Neon un espacio limitado de base de datos. Para el uso diario del despacho conviene un plan de pago.
+- Neon permite restaurar la base de datos a un momento anterior; el plazo depende del plan.
+
+## Arrancar en tu computadora
+
+Requisitos: Node.js 22 o más reciente. La primera vez instala los paquetes:
+
+```powershell
+npm install
+```
 
 Con datos de ejemplo, para probar:
 
 ```powershell
-node server.js --demo
+npm run demo
 ```
 
-Sin datos de ejemplo, para uso real:
+Sin datos de ejemplo:
 
 ```powershell
-node server.js
+npm start
 ```
 
 Abre http://localhost:3000.
 
-La primera vez se crea la cuenta del director (usuario `director`). Su contraseña temporal queda en `data/PRIMER-ACCESO.txt`. Al entrar se pide cambiar la contraseña; después borra ese archivo. Con `--demo` también se crean cuentas de prueba en `data/credenciales-demo.txt`.
+La primera vez se crea la cuenta del director (usuario `director`). Su contraseña temporal queda en `data/PRIMER-ACCESO.txt`. Al entrar se pide cambiar la contraseña; después borra ese archivo. Con datos de ejemplo también se crean cuentas de prueba en `data/credenciales-demo.txt`.
 
 Cada persona entra con su **usuario** (o su correo, si tiene) y su contraseña. El correo es opcional: un cliente sin correo también puede tener acceso.
 
 ## Pruebas automáticas
 
 ```powershell
-node --test
+npm test
 ```
 
-Arranca un servidor de prueba en una carpeta temporal y comprueba que:
+Las pruebas corren dos veces, con la base local y con el mismo conector de Postgres que usa Vercel, y comprueban que:
 
-- se entra con usuario y contraseña, y una contraseña incorrecta se rechaza;
+- se entra con usuario y contraseña, una contraseña incorrecta se rechaza y tras 5 intentos fallidos se bloquea el acceso;
 - un cliente no puede ver los datos, avisos ni documentos de otro cliente, ni subir archivos a su carpeta;
-- el pasante solo ve los expedientes que tiene asignados;
-- el expediente no se guarda sin sus datos mínimos;
+- el pasante solo ve los expedientes que tiene asignados, y sus avisos esperan aprobación;
+- los archivos de más de 4 MB y las fotos ilegibles se rechazan;
+- el expediente no se guarda sin sus datos mínimos, y un alta rechazada no deja datos a medias;
 - la cronología reúne las fechas con año, mes y día en números.
+
+También simulan el arranque en Vercel: sin base de datos o sin la contraseña inicial, la app explica qué falta; el director debe cambiar su contraseña al entrar; la cookie de sesión es segura (solo HTTPS).
 
 ## Datos mínimos de un expediente
 
@@ -48,14 +84,14 @@ Si el asunto ya está radicado, también: número de expediente, año del expedi
 
 ## Fechas
 
-- Se guardan como números en formato año-mes-día (`2026-12-05`) y se muestran como día/mes/año (`05/12/2026`).
+- Se guardan como números en formato año-mes-día (`2026-12-05`) y se muestran como día/mes/año (`05/12/2026`). La fecha de "hoy" se calcula con la hora de Guadalajara, también en los servidores de Vercel.
 - Al registrar una nota o acuerdo se leen fechas escritas con palabras ("5 de diciembre de 2026") o con números (`05/12/2026`, `5-12-26`, `2026-12-05`). Se avisa si la fecha no existe, si ya pasó, si es día inhábil o si el día de la semana no coincide.
 - Cada expediente tiene una **cronología** con todas sus fechas (inicio, etapas, acuerdos, notas, términos, audiencias y límite de caducidad), en columnas de año, mes y día. Se puede descargar para Excel.
 - La línea de tiempo muestra la fecha en que empezó cada etapa.
 
-## Actualizaciones de la base de datos
+## Cambios en la estructura de la base de datos
 
-Al arrancar, CJA revisa la versión de la base de datos y aplica en orden los cambios pendientes, sin perder información. Antes de cada actualización guarda una copia completa en `data/respaldo-antes-de-version-N.db`.
+Al arrancar, CJA revisa la versión de la base de datos y aplica en orden los cambios pendientes (`MIGRATIONS` en `db.js`), cada uno dentro de una transacción: si algo falla, no se aplica nada. Solo una instancia a la vez hace la revisión.
 
 ## Qué hace cada rol
 
@@ -66,24 +102,24 @@ Al arrancar, CJA revisa la versión de la base de datos y aplica en orden los ca
 | Pasante | Solo los expedientes que tiene asignados. Registra gestiones; sus avisos a clientes esperan aprobación. |
 | Cliente | Solo su asunto: línea de tiempo en palabras sencillas, avances, documentos pedidos y subida de documentos. |
 
-## Dónde se guarda todo
+## Cómo se nombran los documentos
 
-- Base de datos: `data/cja.db`
-- Documentos: `data/documentos/<Nombre del cliente>/<carpeta>/<Documento> - <Cliente> - <fecha>.pdf`
-  - `Documentación personal` para lo que suben los clientes.
-  - `Expediente <número> (<materia>)/Acuerdos`, `/Promociones`, `/Notas y oficios` para lo que suben los litigantes.
+`<Nombre del cliente>/<carpeta>/<Documento> - <Cliente> - <fecha>.pdf`
 
-Para guardar los datos en otra carpeta usa la variable `DATA_DIR`:
+- `Documentación personal` para lo que suben los clientes.
+- `Expediente <número> (<materia>)/Acuerdos`, `/Promociones`, `/Notas y oficios` para lo que suben los litigantes.
+
+En tu computadora quedan en `data/documentos`. Para usar otra carpeta, usa la variable `DATA_DIR`:
 
 ```powershell
-$env:DATA_DIR = "D:\CJA-datos"; node server.js
+$env:DATA_DIR = "D:\CJA-datos"; npm start
 ```
 
-**Importante:** no dejes la carpeta `data` dentro de OneDrive u otra carpeta sincronizada. La sincronización puede dañar la base de datos mientras está abierta y copia documentos confidenciales a la nube. Haz respaldos diarios de esa carpeta, con la app detenida o copiando `cja.db` junto con `cja.db-wal`.
+No dejes la carpeta `data` dentro de OneDrive u otra carpeta sincronizada: la sincronización puede dañar la base de datos mientras está abierta y copia documentos confidenciales.
 
 ## Documentos legibles
 
-- Solo se aceptan PDF, JPG y PNG (se revisa el contenido real del archivo, no solo la extensión), hasta 15 MB.
+- Solo se aceptan PDF, JPG y PNG (se revisa el contenido real del archivo, no solo la extensión), hasta 4 MB.
 - Las fotos más pequeñas que el mínimo configurado (800 píxeles del lado corto por defecto) se rechazan con una explicación.
 - El cliente ve una guía para tomar la foto, una vista previa y debe confirmar que se lee.
 - Cada documento del cliente queda "En revisión". El despacho lo marca como "Se lee bien" o "No se lee" con un motivo; en ese caso el cliente recibe un aviso y el documento vuelve a quedar pendiente.
@@ -93,17 +129,16 @@ $env:DATA_DIR = "D:\CJA-datos"; node server.js
 - Acceso con usuario y contraseña; cada rol ve solo lo que le corresponde (tabla de permisos en **Equipo y accesos**).
 - Al cliente solo se le envían los datos mínimos para entender su asunto: no ve la contraparte, notas internas, tareas ni el cómputo de caducidad.
 - Contraseñas guardadas con scrypt (nunca en texto plano); contraseña temporal obligatoria de cambiar.
-- Sesiones de 12 horas en cookie `HttpOnly` y `SameSite=Strict`.
-- Bloqueo de 15 minutos tras 5 intentos fallidos.
+- Sesiones de 12 horas en cookie `HttpOnly` y `SameSite=Strict`; en Vercel, además, solo por HTTPS.
+- Bloqueo de 15 minutos tras 5 intentos fallidos (se guarda en la base de datos, así que aplica en todas las instancias de Vercel).
 - Permisos revisados en el servidor en cada solicitud; un cliente nunca puede ver datos de otro.
+- Documentos en almacenamiento privado; se entregan solo después de revisar la sesión y el permiso.
 - Bitácora de accesos, cambios y documentos consultados.
-- Por defecto el servidor solo escucha en esta computadora (`127.0.0.1`).
+- En tu computadora el servidor solo escucha en `127.0.0.1`.
 
-## Para ponerlo en línea (siguiente paso)
+## Siguiente paso
 
-1. Un servidor o VPS con Node.js, fuera de OneDrive, con respaldos automáticos.
-2. Un dominio y HTTPS (por ejemplo con Caddy o Nginx delante), arrancando con `HOST=0.0.0.0` y `COOKIE_SECURE=1`.
-3. WhatsApp Business API (Meta) para el envío automático del resumen de las 9 a. m. y de los avisos. Mientras tanto, CJA abre WhatsApp con el mensaje ya escrito.
+WhatsApp Business API (Meta) para el envío automático del resumen de las 9 a. m. y de los avisos. Mientras tanto, CJA abre WhatsApp con el mensaje ya escrito. En Vercel, el resumen diario se programaría con Vercel Cron.
 
 ## Valores por confirmar
 
