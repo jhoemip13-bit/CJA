@@ -1,0 +1,18 @@
+# Datos del despacho: base de datos, documentos y credenciales (NUNCA subir)
+data/
+
+# Dependencias de Node.js
+node_modules/
+
+# Variables de entorno y secretos
+.env
+.env.*
+
+# Configuración local de Claude
+.claude/settings.local.json
+
+# Archivos del sistema
+Thumbs.db
+desktop.ini
+.DS_Store
+*.log
