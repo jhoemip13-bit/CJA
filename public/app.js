@@ -97,7 +97,7 @@ async function loadCfg() { if (!CFG) CFG = await api('/api/settings'); MINL = CF
 /* ---------- Acceso ---------- */
 function loginView(msg) {
  $('#root').innerHTML = `<div class="login"><form class="lbox" id="loginF" novalidate>
- <div class="logo"><b>CJA</b><span>Control jurídico<br>del despacho</span></div>
+ <div class="logo"><img src="/logo.svg" alt="Corporación Jurídica Activa"><span class="tag">CJA · Control jurídico del despacho</span></div>
  <h1>Inicia sesión</h1><p class="muted sm" style="margin:0">Para el equipo del despacho y para clientes.</p>
  <label for="le">Usuario o correo</label><input id="le" type="text" autocomplete="username" autocapitalize="none" spellcheck="false" required>
  <label for="lp">Contraseña</label><input id="lp" type="password" autocomplete="current-password" required>
@@ -107,7 +107,7 @@ function loginView(msg) {
 }
 function changeView() {
  $('#root').innerHTML = `<div class="login"><form class="lbox" id="pwF" novalidate>
- <div class="logo"><b>CJA</b><span>Hola, ${esc(first(ME.name))}</span></div>
+ <div class="logo"><img src="/logo.svg" alt="Corporación Jurídica Activa"><span class="tag">Hola, ${esc(first(ME.name))}</span></div>
  <h1>Crea tu contraseña</h1><p class="muted sm" style="margin:0">Entraste con una contraseña temporal. Elige una propia de al menos 10 caracteres.</p>
  <label for="pa">Contraseña temporal</label><input id="pa" type="password" autocomplete="current-password">
  <label for="pn">Nueva contraseña</label><input id="pn" type="password" autocomplete="new-password" minlength="10">
@@ -124,7 +124,7 @@ async function changePass(a, n, r, errEl) {
 }
 function shell() {
  const nav = NAV.filter(n => n[3].includes(ME.role)).map(([k, t, i]) => `<a href="#${k}" data-v="${k}">${ic(i)}<span>${t}</span></a>`).join('');
- $('#root').innerHTML = `<div class="app"><aside><div class="logo"><b>CJA</b><span>Control jurídico<br>del despacho</span></div><nav aria-label="Secciones">${nav}</nav>
+ $('#root').innerHTML = `<div class="app"><aside><div class="logo"><img src="/logo.svg" alt="Corporación Jurídica Activa"><span class="tag">CJA · Control jurídico del despacho</span></div><nav aria-label="Secciones">${nav}</nav>
  <div class="who"><div class="nm"><b>${esc(ME.name)}</b><br><span>${ROL[ME.role]}${ME.client ? '' : ''}</span></div><div class="row" style="margin-top:10px"><button class="btn sm" data-act="cuenta">Contraseña</button><button class="btn sm" data-act="salir">Salir</button></div></div></aside><main id="main"></main></div>`;
 }
 async function boot() {
