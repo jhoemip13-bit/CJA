@@ -32,7 +32,7 @@ const sha = s => crypto.createHash('sha256').update(s).digest('hex');
 let db, opening;
 function ready() {
  if (db) return Promise.resolve(db);
- return opening ??= open({ dataDir: DATA, demo: process.argv.includes('--demo') || process.env.CJA_DEMO === '1', hash: hashPass })
+ return opening ??= open({ dataDir: DATA, demo: process.argv.includes('--demo') || process.env.CJA_DEMO === '1', hash: hashPass, check: checkPass })
   .then(d => (db = d), e => { opening = null; throw e; });
 }
 const q = (sql, ...p) => db.all(sql, ...p);

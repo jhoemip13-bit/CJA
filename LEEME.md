@@ -19,6 +19,8 @@ El proyecto ya está conectado a GitHub: cada `git push` a `main` publica una ve
 
 Después, en **Deployments**, vuelve a publicar la última versión (**Redeploy**) para que tome las variables. Entra con el usuario `director` y esa contraseña: la app pedirá cambiarla. Ya cambiada, puedes borrar `DIRECTOR_PASSWORD` de Vercel.
 
+Si el director no puede entrar antes de haber cambiado la contraseña temporal: cambia `DIRECTOR_PASSWORD` en Vercel y vuelve a publicar. La contraseña temporal se actualiza y se quita el bloqueo por intentos fallidos. Una vez que el director la cambia dentro de la app, la variable ya no tiene efecto.
+
 Para revisar que todo quedó conectado abre `https://<tu-proyecto>.vercel.app/api/salud`: debe decir `"base":"postgres"` y `"documentos":"blob"`.
 
 Si algo falta, la pantalla de inicio de sesión dice qué conectar.

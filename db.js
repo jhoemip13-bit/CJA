@@ -147,7 +147,7 @@ const DEFAULTS = { cad_civil: '180', cad_mercantil: '120', cad_familiar: '0', me
 
 const tempPass = () => crypto.randomBytes(9).toString('base64url');
 
-async function open({ dataDir, demo, hash }) {
+async function open({ dataDir, demo, hash, check }) {
  const db = wrap(await connect(dataDir));
  const writable = !process.env.VERCEL;
  await db.tx(async () => {
@@ -176,6 +176,16 @@ async function open({ dataDir, demo, hash }) {
     const f = path.join(dataDir, 'PRIMER-ACCESO.txt');
     fs.writeFileSync(f, `Acceso inicial del director de CJA\nUsuario: ${username}\nContraseña temporal: ${pass}\n\nAl entrar se pedirá cambiarla. Borra este archivo después.\n`);
     console.log(`\nSe creó la cuenta del director. Los datos de acceso están en: ${f}\n`);
+   }
+  } else if (process.env.DIRECTOR_PASSWORD && process.env.DIRECTOR_PASSWORD.length >= 10) {
+   /* Mientras el director no haya cambiado su contraseña temporal, esta sigue a DIRECTOR_PASSWORD:
+      si no puede entrar, basta corregir la variable en Vercel y volver a publicar. */
+   const username = S.userSugg(process.env.DIRECTOR_USER || 'director') || 'director';
+   const d = await db.get("SELECT id, pass_hash FROM users WHERE role='director' AND username=? AND must_change=1", username);
+   if (d && !check(process.env.DIRECTOR_PASSWORD, d.pass_hash)) {
+    await db.run('UPDATE users SET pass_hash=? WHERE id=?', hash(process.env.DIRECTOR_PASSWORD), d.id);
+    await db.run('DELETE FROM login_fails');
+    console.log(`Se actualizó la contraseña temporal del director (usuario: ${username}).`);
    }
   }
   if (demo && !await db.get('SELECT 1 FROM clients')) {
