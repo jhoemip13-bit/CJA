@@ -199,6 +199,79 @@ async function procesarNotificaciones(ids = null, limite = 50) {
 async function procesarSeguro(ids) { try { if (ids?.length) await procesarNotificaciones(ids); } catch (e) { console.error('Notificaciones:', errorSeguro(e)); } }
 async function publicarAviso(id) { await procesarSeguro(await encolarAviso(id)); }
 
+/* ---------- IA con OpenRouter (helper común) ---------- */
+async function iaOpenRouter({ sistema, usuario, maxTokens = 500, timeout = 20000, temperature = 0.3 }) {
+ if (!process.env.OPENROUTER_API_KEY) throw new E(503, 'Falta configurar OpenRouter: define OPENROUTER_API_KEY en Vercel para usar la IA.');
+ const modelo = process.env.OPENROUTER_MODEL || 'openrouter/free';
+ let r;
+ try {
+  r = await fetch(process.env.OPENROUTER_API_URL || 'https://openrouter.ai/api/v1/chat/completions', {
+   method: 'POST',
+   headers: { Authorization: `Bearer ${process.env.OPENROUTER_API_KEY}`, 'Content-Type': 'application/json', 'HTTP-Referer': process.env.APP_URL || 'https://cja-olive.vercel.app', 'X-Title': 'CJA' },
+   body: JSON.stringify({ model: modelo, temperature, max_tokens: maxTokens, messages: [{ role: 'system', content: sistema }, { role: 'user', content: usuario }] }),
+   signal: AbortSignal.timeout(timeout) });
+ } catch (e) {
+  throw new E(502, e?.name === 'TimeoutError' || e?.name === 'AbortError' ? 'OpenRouter tardó demasiado en responder. Inténtalo otra vez.' : `No se pudo usar la IA: ${errorSeguro(e)}`);
+ }
+ const d = await r.json().catch(() => ({}));
+ if (!r.ok) throw new E(502, `OpenRouter respondió ${r.status}: ${errorSeguro(d.error?.message || 'error sin detalle')}`);
+ const texto = String(d.choices?.[0]?.message?.content || '').trim();
+ if (!texto) throw new E(502, 'OpenRouter no devolvió texto. Inténtalo otra vez.');
+ return { texto, modelo };
+}
+/* JSON tolerante: quita fences y recorta al primer objeto {...} */
+function iaJson(texto) {
+ const limpio = String(texto || '').replace(/```(?:json)?/gi, '').trim();
+ const i = limpio.indexOf('{'), j = limpio.lastIndexOf('}');
+ if (i < 0 || j <= i) return null;
+ try { const o = JSON.parse(limpio.slice(i, j + 1)); return o && typeof o === 'object' && !Array.isArray(o) ? o : null; } catch { return null; }
+}
+const iaLista = v => (Array.isArray(v) ? v.map(x => str(x, 300)).filter(Boolean).slice(0, 10) : []);
+
+/* Clasifica la etapa procesal de una gestión. Nunca rompe el guardado:
+   solo avanza, con confianza >= 0.8 y autor director/abogado. */
+async function iaEstatus(c, x, tipo, nota) {
+ if (!process.env.OPENROUTER_API_KEY) return null;
+ const etapas = S.ETAPAS[x.materia];
+ try {
+  const { texto } = await iaOpenRouter({
+   timeout: 8000, maxTokens: 200, temperature: 0,
+   sistema: [
+    'Eres el asistente interno de un despacho jurídico en Jalisco, México.',
+    'Clasifica en qué etapa procesal queda el expediente según la nota de la gestión más reciente.',
+    'Responde solo JSON estricto, sin explicaciones ni fences: {"etapa": índice o null, "confianza": número entre 0 y 1, "motivo": "frase breve"}.',
+    'Usa null si la nota no permite saber la etapa. No inventes hechos que la nota no diga.'
+   ].join(' '),
+   usuario: `Materia: ${x.materia}
+Vía: ${x.via}
+Etapa actual: ${x.etapa} (${etapas[x.etapa][0]})
+Etapas posibles:
+${etapas.map((e, i) => `${i}: ${e[0]}`).join('\n')}
+Tipo de gestión: ${tipo}
+Nota:
+${nota}` });
+  const o = iaJson(texto);
+  const etapa = o && Number.isInteger(o.etapa) ? o.etapa : null;
+  const confianza = o && Number.isFinite(+o.confianza) ? Math.min(1, Math.max(0, +o.confianza)) : 0;
+  const motivo = str(o?.motivo, 300);
+  if (etapa === null || etapa < 0 || etapa >= etapas.length)
+   return { aplicado: false, propuesta: null, confianza, motivo };
+  const propuesta = { etapa, nombre: etapas[etapa][0], confianza, motivo };
+  const puedeAplicar = DIRABO.includes(c.u.role) && etapa > x.etapa && confianza >= 0.8;
+  if (!puedeAplicar) return { aplicado: false, propuesta, confianza, motivo };
+  const T = S.hoy();
+  await tx(async () => {
+   await run('UPDATE cases SET etapa=? WHERE id=?', etapa, x.id);
+   await run('INSERT INTO case_stages(case_id,etapa,fecha,user_id) VALUES(?,?,?,?) ON CONFLICT(case_id,etapa) DO UPDATE SET fecha=excluded.fecha, user_id=excluded.user_id', x.id, etapa, T, c.u.id);
+  });
+  await audit(c.u.id, 'estatus_ia', `${x.exp}: ${x.etapa} (${etapas[x.etapa][0]}) -> ${etapa} (${etapas[etapa][0]}), confianza ${confianza.toFixed(2)}: ${motivo}`.slice(0, 500), c.ip);
+  return { aplicado: true, de: x.etapa, a: etapa, nombre: etapas[etapa][0], confianza, motivo };
+ } catch (e) {
+  console.error('IA estatus:', errorSeguro(e));
+  return { aplicado: false, error: true };
+ }
+}
+
 /* Resumen interno del día, con la misma lógica del calendario */
 async function resumenDelDia(fecha = S.hoy()) {
  const C = await cfg(), inh = S.inhSet(C.inhabiles), dir = { role: 'director' };
@@ -523,6 +596,8 @@ route('POST', '/api/cases/:id/gestiones', STAFF, async c => {
   return { ok: true, agendado: evOk ? f.ev_fecha : null, aviso: estado, aviso_id };
  });
  if (out.aviso === 'publicado' && out.aviso_id) await publicarAviso(out.aviso_id);
+ const ia = await iaEstatus(c, x, tipo, texto);
+ if (ia) out.ia_estatus = ia;
  return out;
 });
 
@@ -536,7 +611,6 @@ route('POST', '/api/cases/:id/redactar-aviso', STAFF, async c => {
  if (!nota) throw new E(400, 'Escribe primero la nota o el texto del acuerdo.');
  if (!process.env.OPENROUTER_API_KEY) throw new E(503, 'Falta configurar OpenRouter: define OPENROUTER_API_KEY en Vercel para redactar con IA.');
  const nombre = String(x.client || '').trim().split(/\s+/)[0] || 'cliente';
- const modelo = process.env.OPENROUTER_MODEL || 'openrouter/free';
  const sistema = [
   'Eres el asistente de redacción de un despacho jurídico en Jalisco, México.',
   'Convierte la nota interna del juzgado en un aviso breve para el cliente, en español mexicano y palabras sencillas, sin tecnicismos legales.',
@@ -546,22 +620,49 @@ route('POST', '/api/cases/:id/redactar-aviso', STAFF, async c => {
   'Máximo 120 palabras. Responde solo con el texto del aviso, sin comillas ni explicaciones.'
  ].join(' ');
  const usuario = `Primer nombre del cliente: ${nombre}\nMateria: ${x.materia}\nTipo de gestión: ${tipo}\nNota interna:\n${nota}`;
- let r;
- try {
-  r = await fetch(process.env.OPENROUTER_API_URL || 'https://openrouter.ai/api/v1/chat/completions', {
-   method: 'POST',
-   headers: { Authorization: `Bearer ${process.env.OPENROUTER_API_KEY}`, 'Content-Type': 'application/json', 'HTTP-Referer': process.env.APP_URL || 'https://cja-olive.vercel.app', 'X-Title': 'CJA' },
-   body: JSON.stringify({ model: modelo, temperature: 0.3, max_tokens: 300, messages: [{ role: 'system', content: sistema }, { role: 'user', content: usuario }] }),
-   signal: AbortSignal.timeout(20000) });
- } catch (e) {
-  throw new E(502, e?.name === 'TimeoutError' || e?.name === 'AbortError' ? 'OpenRouter tardó demasiado en responder. Inténtalo otra vez.' : `No se pudo redactar con IA: ${errorSeguro(e)}`);
- }
- const d = await r.json().catch(() => ({}));
- if (!r.ok) throw new E(502, `OpenRouter respondió ${r.status}: ${errorSeguro(d.error?.message || 'error sin detalle')}`);
- const texto = String(d.choices?.[0]?.message?.content || '').trim().replace(/^["“]|["”]$/g, '').trim();
+ const { texto: crudo, modelo } = await iaOpenRouter({ sistema, usuario, maxTokens: 300 });
+ const texto = crudo.replace(/^["“]|["”]$/g, '').trim();
  if (!texto) throw new E(502, 'OpenRouter no devolvió texto. Inténtalo otra vez o escribe el aviso manualmente.');
  await audit(c.u.id, 'redactar_ia', `${x.exp}: ${tipo}`, c.ip);
  return { ok: true, texto: texto.slice(0, 2000), modelo };
+});
+
+/* Resumen de expediente con IA: solo para el equipo, a partir de lo registrado.
+   No se publica ni se manda al cliente. Sin contacto ni contraparte. */
+route('POST', '/api/cases/:id/resumen-ia', STAFF, async c => {
+ const x = await caseFor(c.u, +c.params.id), T = S.hoy();
+ if (!process.env.OPENROUTER_API_KEY) throw new E(503, 'Falta configurar OpenRouter: define OPENROUTER_API_KEY en Vercel para resumir con IA.');
+ const movs = await q('SELECT fecha,tipo,texto FROM movements WHERE case_id=? ORDER BY fecha DESC, id DESC LIMIT 30', x.id);
+ const evs = await q('SELECT fecha,hora,kind,texto FROM events WHERE case_id=? AND hecho=0 AND fecha>=? ORDER BY fecha, hora LIMIT 15', x.id, T);
+ const avisos = await q("SELECT texto,estado,created_at FROM avisos WHERE case_id=? ORDER BY id DESC LIMIT 10", x.id);
+ const etapaNombre = S.ETAPAS[x.materia][x.etapa][0];
+ const cad = x.rule ? `Caducidad: faltan ${x.rest} días (límite ${x.limite}).` : 'Sin cómputo de caducidad en esta materia.';
+ const datos = [
+  `Expediente: ${x.exp} · Materia: ${x.materia} · Vía: ${x.via} · Juzgado: ${x.juzgado}`,
+  `Etapa actual registrada: ${x.etapa + 1} de ${S.ETAPAS[x.materia].length}: ${etapaNombre}`,
+  `Último movimiento: ${x.ult_mov} (${x.sm} días sin movimiento). ${cad}`,
+  `Movimientos registrados (del más reciente al más antiguo):\n${movs.length ? movs.map(m => `- ${m.fecha} · ${m.tipo}: ${str(m.texto, 500)}`).join('\n') : '- Ninguno registrado.'}`,
+  `Próximas fechas agendadas:\n${evs.length ? evs.map(e => `- ${e.fecha}${e.hora ? ' ' + e.hora : ''} · ${(S.KIND[e.kind] || S.KIND.nota)[0]}: ${e.texto}`).join('\n') : '- Ninguna agendada.'}`,
+  `Avisos recientes al cliente:\n${avisos.length ? avisos.map(a => `- (${a.estado}) ${str(a.texto, 300)}`).join('\n') : '- Ninguno.'}`
+ ].join('\n\n');
+ const sistema = [
+  'Eres el asistente interno de un despacho jurídico en Jalisco, México.',
+  'Resume el expediente para el equipo del despacho, en español jurídico claro y breve, usando solo la información registrada que se te da.',
+  'No inventes hechos, fechas ni resoluciones. Si falta información para algo, dilo expresamente.',
+  'Responde solo JSON estricto, sin explicaciones ni fences, con esta forma exacta:',
+  '{"resumen":"...","estatus":"...","riesgos":["..."],"proximos_pasos":["..."],"fechas_clave":[{"fecha":"YYYY-MM-DD","descripcion":"..."}]}'
+ ].join(' ');
+ const { texto, modelo } = await iaOpenRouter({ sistema, usuario: datos, maxTokens: 900, timeout: 30000, temperature: 0.2 });
+ const o = iaJson(texto);
+ const fechas = Array.isArray(o?.fechas_clave) ? o.fechas_clave
+  .map(f => ({ fecha: str(f?.fecha, 20), descripcion: str(f?.descripcion, 300) }))
+  .filter(f => f.fecha || f.descripcion).slice(0, 10) : [];
+ const resumen = o && str(o.resumen, 4000) ? {
+  resumen: str(o.resumen, 4000), estatus: str(o.estatus, 1000),
+  riesgos: iaLista(o.riesgos), proximos_pasos: iaLista(o.proximos_pasos), fechas_clave: fechas
+ } : { resumen: texto.slice(0, 4000), estatus: '', riesgos: [], proximos_pasos: [], fechas_clave: [] };
+ await audit(c.u.id, 'resumen_ia', x.exp, c.ip);
+ return { ok: true, modelo, ...resumen };
 });
 
 /* Calendario */

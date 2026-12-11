@@ -177,6 +177,15 @@ Sin saldo en OpenRouter solo funcionan los modelos gratuitos (`openrouter/free` 
 
 Para pruebas se puede apuntar `OPENROUTER_API_URL` a un servidor simulado; en producción no se define.
 
+## Resumen de expediente y estatus automático con IA
+
+Con la misma llave de OpenRouter hay dos funciones más, solo para el equipo:
+
+- **Resumir con IA** (botón en el bloque de cada expediente, en la ficha del cliente): genera un resumen interno con estatus, riesgos, próximos pasos y fechas clave, a partir de lo registrado en CJA (movimientos, próximas fechas y avisos recientes). No se publica ni se manda al cliente. A OpenRouter van materia, vía, juzgado, etapa, caducidad y esos registros; no van teléfono, correo, contraparte ni nombre completo.
+- **Estatus automático al registrar una gestión**: la IA clasifica la etapa procesal según la nota. Solo **avanza** la etapa (nunca retrocede), solo si su confianza es **0.8 o mayor** y solo cuando registra un director o abogado; queda en la bitácora (`estatus_ia`) con etapa anterior, nueva, confianza y motivo. Con confianza menor, o si registra un pasante, no cambia nada y la app solo muestra la sugerencia para revisarla en «Editar expediente». Si OpenRouter falla o tarda, la gestión se guarda igual, sin cambio de estatus.
+
+La nota de la gestión sale hacia OpenRouter para clasificarla: no escribas en la nota datos sensibles innecesarios. Con el modelo gratuito aplican los mismos límites de uso de arriba; cada gestión registrada por el equipo consume una solicitud, además del resumen y la redacción de avisos.
+
 ## Valores por confirmar
 
 Los plazos de caducidad (civil 180 días, mercantil 120 días), los umbrales de prioridad y los días inhábiles son valores de partida y se cambian en **Ajustes**. Confírmalos con el código aplicable y el calendario oficial del Poder Judicial de Jalisco.
